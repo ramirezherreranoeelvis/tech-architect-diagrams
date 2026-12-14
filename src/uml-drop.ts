@@ -178,8 +178,9 @@ function quote(text: string, mark: "'" | '"'): string {
  * JpaRepository…) no se dibuja como una caja vacía. Las que ya están, no se repiten.
  */
 export function addInheritance(lines: string[], inherited: readonly { name: string; extends: string[]; implements: string[] }[]): string[] {
-      const declared = (name: string) => lines.findIndex(line => new RegExp(`^\\s*(?:abstract\\s+)?(?:class|interface|enum|record)\\s+${name}\\b`).test(line));
       let next = [...lines];
+      // Se busca en `next` (no en `lines`): cada relación agregada corre las líneas de las clases que vienen después.
+      const declared = (name: string) => next.findIndex(line => new RegExp(`^\\s*(?:abstract\\s+)?(?:class|interface|enum|record)\\s+${name}\\b`).test(line));
       for (const item of inherited) {
             const at = declared(item.name);
             if (at < 0 || !next[at].trimEnd().endsWith('{')) continue;

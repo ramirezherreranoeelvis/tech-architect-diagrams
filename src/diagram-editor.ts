@@ -1056,7 +1056,8 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
 
       /**
        * Selector de método de un mensaje: los métodos del archivo Java de la clase del elemento, cada uno con lo que
-       * se filtra: estático, abstracto, implementado (está en una interfaz que implementa) o heredado (de su padre).
+       * se filtra: estático, abstracto, implementado (está en una interfaz que implementa, o es de una interfaz y la clase
+       * no lo escribe) o heredado (de sus padres, o en una interfaz, de las interfaces que extiende).
        */
       private async classMethodsOf(session: Session, data: unknown): Promise<void> {
             const info = data as { nodeId?: unknown; requestId?: unknown } | undefined;
@@ -1074,22 +1075,52 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const own = await read(classNames(found.element));
             if (!own) { reply([]); return; }
             const tags = (method: JavaMethodInfo): MethodTag[] => [...(method.isStatic ? ['static' as const] : []), ...(method.isAbstract ? ['abstract' as const] : [])];
-            // Los de sus interfaces: los suyos que están en ellas son "implementados".
-            const contracts = new Set<string>();
-            for (const read_ of await Promise.all((own.type.implements ?? []).map(name => read([name])))) for (const method of read_?.methods ?? []) contracts.add(method.name);
-            const methods: MethodChoice[] = own.methods.map(method => ({ text: method.text, tags: [...tags(method), ...(contracts.has(method.name) ? ['implemented' as const] : [])] }));
+            // Cada tipo se lee una sola vez (un padre y sus interfaces pueden repetirse).
+            const loaded = new Map<string, ReturnType<typeof read>>();
+            const load = (name: string) => { if (!loaded.has(name)) loaded.set(name, read([name])); return loaded.get(name)!; };
+            // Nombre y cantidad de parámetros: así una sobrecarga del padre (`guardar(u)` y `guardar(u, forzar)`) no se pierde,
+            // y un método de interfaz genérico (`guardar(e: T)`) se reconoce en la clase (`guardar(e: Usuario)`).
+            const key = (method: JavaMethodInfo) => {
+                  const inner = /\((.*)\)/.exec(method.text)?.[1].trim() ?? '';
+                  return `${method.name}/${inner ? inner.split(/\b[A-Za-z_$][\w$]*:\s/).length - 1 : 0}`;
+            };
+            const isInterface = own.type.kind === 'interface';
+            // Interfaces: las que implementa ella y sus padres, y las que extiende cada interfaz (`interface A extends B`).
+            const contracts: string[] = [...(isInterface ? own.type.extends ?? [] : own.type.implements ?? [])];
             // Heredados: los de sus padres (hasta 4 niveles) que no redefine y no son privados.
-            const seen = new Set(own.methods.map(method => method.name));
-            let parent = own.type.kind === 'interface' ? undefined : own.type.extends?.[0];
+            const parents: { methods: JavaMethodInfo[] }[] = [];
+            let parent = isInterface ? undefined : own.type.extends?.[0];
             for (let depth = 0; parent && depth < 4; depth++) {
-                  const base = await read([parent]);
+                  const base = await load(parent);
                   if (!base) break;
-                  for (const method of base.methods) {
-                        if (seen.has(method.name) || method.text.startsWith('-')) continue;
-                        seen.add(method.name);
-                        methods.push({ text: method.text, tags: [...tags(method), 'inherited'] });
-                  }
+                  parents.push(base);
+                  contracts.push(...base.type.implements ?? []);
                   parent = base.type.extends?.[0];
+            }
+            const interfaces: { methods: JavaMethodInfo[] }[] = [];
+            const visited = new Set<string>();
+            for (let i = 0; i < contracts.length && visited.size < 20; i++) {
+                  if (visited.has(contracts[i])) continue;
+                  visited.add(contracts[i]);
+                  const contract = await load(contracts[i]);
+                  if (!contract) continue;
+                  interfaces.push(contract);
+                  contracts.push(...contract.type.extends ?? []);
+            }
+            const promised = new Set(interfaces.flatMap(contract => contract.methods.filter(method => !method.isStatic).map(key)));
+            const methods: MethodChoice[] = own.methods.map(method => ({ text: method.text, tags: [...tags(method), ...(!isInterface && promised.has(key(method)) ? ['implemented' as const] : [])] }));
+            const seen = new Set(own.methods.map(key));
+            for (const base of parents) for (const method of base.methods) {
+                  if (seen.has(key(method)) || method.text.startsWith('-')) continue;
+                  seen.add(key(method));
+                  methods.push({ text: method.text, tags: [...tags(method), 'inherited', ...(promised.has(key(method)) ? ['implemented' as const] : [])] });
+            }
+            // De las interfaces, los que nadie escribió: los `default` (que se heredan) y los que una clase abstracta deja
+            // pendientes. Los `static` de una interfaz no se heredan (se llaman `Interfaz.metodo()`).
+            for (const contract of interfaces) for (const method of contract.methods) {
+                  if (method.isStatic || seen.has(key(method))) continue;
+                  seen.add(key(method));
+                  methods.push({ text: method.text, tags: [...tags(method), isInterface ? 'inherited' : 'implemented'] });
             }
             reply(methods);
       }
