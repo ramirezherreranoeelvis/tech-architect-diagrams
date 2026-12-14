@@ -1,0 +1,4 @@
+{
+  "type": "class",
+  "code": "class Cliente {\n  +id: number\n  +nombre: string\n  +comprar(): void\n}\n\nclass Pedido {\n  +id: number\n  +total: number\n  +confirmar(): void\n}"
+}

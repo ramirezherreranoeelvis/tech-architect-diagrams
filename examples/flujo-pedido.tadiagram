@@ -1,0 +1,15 @@
+{
+  "type": "flow",
+  "theme": "none-light",
+  "code": "start inicio = Pedido recibido\nprocess validar = Validar stock\ndecision hayStock = ¿Hay stock?\nprocess cobrar = Cobrar pedido\nprocess avisar = Avisar al cliente\nend fin = Fin\n\ninicio --> validar\nvalidar --> hayStock\nhayStock --> cobrar : Sí\nhayStock --> avisar : No\ncobrar --> fin\navisar --> fin",
+  "styles": {
+    "nodes": {
+      "inicio": { "x": 240, "y": 40 },
+      "validar": { "x": 240, "y": 160 },
+      "hayStock": { "x": 240, "y": 280 },
+      "cobrar": { "x": 80, "y": 420 },
+      "avisar": { "x": 400, "y": 420 },
+      "fin": { "x": 240, "y": 560 }
+    }
+  }
+}

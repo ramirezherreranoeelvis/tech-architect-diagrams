@@ -1,0 +1,9 @@
+.vscode/**
+src/**
+examples/**
+node_modules/**
+tsconfig.json
+**/*.map
+**/*.ts
+media/webview/prerendered-routes.json
+.gitignore

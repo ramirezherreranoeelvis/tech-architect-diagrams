@@ -1,0 +1,13 @@
+CREATE TABLE clientes (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  nombre VARCHAR(120) NOT NULL,
+  email VARCHAR(160) NOT NULL UNIQUE
+);
+
+CREATE TABLE pedidos (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  cliente_id INT NOT NULL,
+  fecha DATETIME NOT NULL,
+  total DECIMAL(10, 2) NOT NULL,
+  FOREIGN KEY (cliente_id) REFERENCES clientes (id)
+);

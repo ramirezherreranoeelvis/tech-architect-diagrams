@@ -1,0 +1,1184 @@
+{
+  "name": "tech-architect-diagrams",
+  "displayName": "TechArchitect Diagrams",
+  "description": "Abre los archivos .tad y .tadiagram como diagramas con el lienzo de TechArchitect.",
+  "version": "0.0.66",
+  "publisher": "tech-architect",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ramirezherreranoeelvis/generator-diagrams.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "techArchitect.diagram",
+        "displayName": "Diagrama de TechArchitect",
+        "selector": [
+          {
+            "filenamePattern": "*.tad"
+          },
+          {
+            "filenamePattern": "*.tadiagram"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "techArchitect.code",
+        "displayName": "Código del diagrama",
+        "selector": [
+          {
+            "filenamePattern": "*.tad"
+          },
+          {
+            "filenamePattern": "*.tadiagram"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "techArchitect.stylesJson",
+        "displayName": "Estilos del diagrama (JSON)",
+        "selector": [
+          {
+            "filenamePattern": "*.tad"
+          },
+          {
+            "filenamePattern": "*.tadiagram"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "languages": [
+      {
+        "id": "json",
+        "extensions": [
+          ".tad",
+          ".tadiagram"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "techArchitect.diagram.showSource",
+        "title": "Abrir como texto (JSON)",
+        "category": "TechArchitect",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "techArchitect.diagram.showDiagram",
+        "title": "Abrir como diagrama",
+        "category": "TechArchitect",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "techArchitect.diagram.selectTheme",
+        "title": "Tema del diagrama",
+        "category": "TechArchitect",
+        "icon": "$(symbol-color)"
+      },
+      {
+        "command": "techArchitect.diagram.linkSql",
+        "title": "Vincular con archivo SQL…",
+        "category": "TechArchitect",
+        "icon": "$(link)"
+      },
+      {
+        "command": "techArchitect.diagram.unlinkSql",
+        "title": "Desvincular SQL",
+        "category": "TechArchitect",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "techArchitect.diagram.linkFolder",
+        "title": "Vincular con carpeta del proyecto…",
+        "category": "TechArchitect",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "techArchitect.diagram.unlinkFolder",
+        "title": "Desvincular carpeta",
+        "category": "TechArchitect",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "techArchitect.newDiagram",
+        "title": "Nuevo diagrama…",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.newDiagram.use-case",
+        "title": "Casos de uso",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.class",
+        "title": "Clases",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.sequence",
+        "title": "Secuencia",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.communication",
+        "title": "Comunicación / Colaboración",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.activity",
+        "title": "Actividad",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.object",
+        "title": "Objetos",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.component",
+        "title": "Componentes",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.er-logical",
+        "title": "Lógico",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.er-mysql",
+        "title": "MySQL (físico)",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.er-postgresql",
+        "title": "PostgreSQL (físico)",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.er-sqlserver",
+        "title": "SQL Server (físico)",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.flow",
+        "title": "Flujo",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.gantt",
+        "title": "Gantt",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.web-component",
+        "title": "Componentes web",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.newDiagram.folder",
+        "title": "Carpetas / Paquetes",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
+        "command": "techArchitect.diagram.showStyles",
+        "title": "Mostrar panel de estilos",
+        "category": "TechArchitect",
+        "icon": "$(paintcan)"
+      },
+      {
+        "command": "techArchitect.diagram.showTools",
+        "title": "Mostrar proyectos y vistas",
+        "category": "TechArchitect",
+        "icon": "$(layout-sidebar-left)"
+      },
+      {
+        "command": "techArchitect.projects.filter",
+        "title": "Archivos visibles…",
+        "category": "TechArchitect",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "techArchitect.projects.refresh",
+        "title": "Actualizar",
+        "category": "TechArchitect",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "techArchitect.projects.configureSources",
+        "title": "Configurar lectura de código",
+        "category": "TechArchitect",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "techArchitect.projects.revealInExplorer",
+        "title": "Mostrar en el Explorador",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.revealInOS",
+        "title": "Mostrar en el Explorador de archivos",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.copyPath",
+        "title": "Copiar ruta de acceso",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.copyRelativePath",
+        "title": "Copiar ruta de acceso relativa",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.diagram.openCode",
+        "title": "Código del diagrama",
+        "category": "TechArchitect",
+        "icon": "$(code)"
+      },
+      {
+        "command": "techArchitect.diagram.openStyles",
+        "title": "Estilos del diagrama (JSON)",
+        "category": "TechArchitect",
+        "icon": "$(json)"
+      },
+      {
+        "command": "techArchitect.styles.reopenWith",
+        "title": "Reabrir con…",
+        "category": "TechArchitect",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "techArchitect.projects.addToDiagram",
+        "title": "Añadir al diagrama de carpetas",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.newProject",
+        "title": "Nuevo proyecto",
+        "category": "TechArchitect",
+        "icon": "$(project)"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.use-case",
+        "title": "Casos de uso"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.class",
+        "title": "Clases"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.sequence",
+        "title": "Secuencia"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.communication",
+        "title": "Comunicación / Colaboración"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.activity",
+        "title": "Actividad"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.object",
+        "title": "Objetos"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.component",
+        "title": "Componentes"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.er-logical",
+        "title": "Lógico"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.er-mysql",
+        "title": "MySQL (físico)"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.er-postgresql",
+        "title": "PostgreSQL (físico)"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.er-sqlserver",
+        "title": "SQL Server (físico)"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.flow",
+        "title": "Flujo"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.gantt",
+        "title": "Gantt"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.web-component",
+        "title": "Componentes web"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.folder",
+        "title": "Carpetas / Paquetes"
+      },
+      {
+        "command": "techArchitect.newUmlNode",
+        "title": "Nuevo nodo UML",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.deleteDiagram",
+        "title": "Eliminar",
+        "category": "TechArchitect",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "techArchitect.diagram.applySql",
+        "title": "Aplicar cambios al SQL",
+        "category": "TechArchitect",
+        "icon": "$(check)"
+      },
+      {
+        "command": "techArchitect.diagram.discardSql",
+        "title": "Descartar cambios del SQL",
+        "category": "TechArchitect",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "techArchitect.diagram.languages",
+        "title": "Lenguajes del diagrama…",
+        "category": "TechArchitect",
+        "icon": "$(code)"
+      },
+      {
+        "command": "techArchitect.diagram.createClasses",
+        "title": "Crear clases que faltan…",
+        "category": "TechArchitect",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "techArchitect.diagram.createFolders",
+        "title": "Crear carpetas que faltan…",
+        "category": "TechArchitect",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "techArchitect.code.showDiagrams",
+        "title": "Ver en qué diagramas está",
+        "category": "TechArchitect",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "techArchitect.useCases.open",
+        "title": "Abrir caso de uso",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.useCases.newFolder",
+        "title": "Nueva carpeta",
+        "category": "TechArchitect",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "techArchitect.useCases.renameFolder",
+        "title": "Renombrar carpeta",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.useCases.remove",
+        "title": "Quitar del caso de uso",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.copy",
+        "title": "Copiar diagrama (Ctrl+C)",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.paste",
+        "title": "Pegar como instancia (Ctrl+V)",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.diagram.makeSource",
+        "title": "Convertir en fuente de verdad",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.diagram.openSource",
+        "title": "Abrir la fuente de verdad",
+        "category": "TechArchitect"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "techArchitect.diagram.selectTheme",
+          "when": "activeCustomEditorId == techArchitect.diagram",
+          "group": "navigation@1"
+        },
+        {
+          "command": "techArchitect.diagram.showSource",
+          "when": "activeCustomEditorId == techArchitect.diagram",
+          "group": "navigation@2"
+        },
+        {
+          "command": "techArchitect.diagram.showDiagram",
+          "when": "((resourceExtname == .tad || resourceExtname == .tadiagram) && !activeCustomEditorId) || resourceScheme == tad-styles",
+          "group": "navigation"
+        },
+        {
+          "command": "techArchitect.diagram.linkSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isSql && !techArchitect.diagram.linked",
+          "group": "1_sql@1"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.linked",
+          "group": "1_sql@2"
+        },
+        {
+          "command": "techArchitect.diagram.linkFolder",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isFolder && !techArchitect.diagram.folderLinked && !techArchitect.diagram.inProject",
+          "group": "1_sql@3"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkFolder",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.folderLinked && !techArchitect.diagram.inProject",
+          "group": "1_sql@4"
+        },
+        {
+          "command": "techArchitect.diagram.showStyles",
+          "when": "activeCustomEditorId == techArchitect.diagram",
+          "group": "navigation@3"
+        },
+        {
+          "command": "techArchitect.diagram.openCode",
+          "when": "activeCustomEditorId == techArchitect.diagram",
+          "group": "navigation@4"
+        },
+        {
+          "command": "techArchitect.diagram.openStyles",
+          "when": "activeCustomEditorId == techArchitect.diagram",
+          "group": "navigation@5"
+        },
+        {
+          "command": "techArchitect.styles.reopenWith",
+          "when": "resourceScheme == tad-styles",
+          "group": "navigation@1"
+        },
+        {
+          "command": "techArchitect.diagram.applySql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.pendingSql",
+          "group": "navigation@0"
+        },
+        {
+          "command": "techArchitect.diagram.discardSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.pendingSql",
+          "group": "navigation@0"
+        },
+        {
+          "command": "techArchitect.diagram.languages",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isClass",
+          "group": "2_class@1"
+        },
+        {
+          "command": "techArchitect.diagram.createClasses",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isClass",
+          "group": "navigation@5"
+        },
+        {
+          "command": "techArchitect.diagram.createFolders",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isFolder",
+          "group": "navigation@5"
+        },
+        {
+          "command": "techArchitect.code.showDiagrams",
+          "when": "resourceExtname =~ /^\\.(java|kt|cs|ts|js|py|php|rs|go)$/ && !activeCustomEditorId",
+          "group": "navigation@9"
+        }
+      ],
+      "explorer/context": [
+        {
+          "submenu": "techArchitect.menu.newDiagram",
+          "group": "navigation@11"
+        },
+        {
+          "submenu": "techArchitect.menu.project",
+          "group": "navigation@12"
+        },
+        {
+          "command": "techArchitect.diagram.linkSql",
+          "when": "resourceFilename =~ /\\.er-?(mysql|postgresql|sqlserver)\\.tad$/i",
+          "group": "techArchitect@1"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkSql",
+          "when": "resourceFilename =~ /\\.er-?(mysql|postgresql|sqlserver)\\.tad$/i",
+          "group": "techArchitect@2"
+        },
+        {
+          "command": "techArchitect.diagram.linkFolder",
+          "when": "resourceFilename =~ /\\.folder\\.tad$/i && !(resourcePath =~ /[\\\\/]\\.tad[\\\\/]/)",
+          "group": "techArchitect@3"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkFolder",
+          "when": "resourceFilename =~ /\\.folder\\.tad$/i && !(resourcePath =~ /[\\\\/]\\.tad[\\\\/]/)",
+          "group": "techArchitect@4"
+        },
+        {
+          "command": "techArchitect.diagram.languages",
+          "when": "resourceFilename =~ /\\.class\\.tad$/i",
+          "group": "techArchitect@5"
+        },
+        {
+          "command": "techArchitect.diagram.createClasses",
+          "when": "resourceFilename =~ /\\.class\\.tad$/i",
+          "group": "techArchitect@6"
+        },
+        {
+          "command": "techArchitect.code.showDiagrams",
+          "when": "resourceExtname =~ /^\\.(java|kt|cs|ts|js|py|php|rs|go)$/",
+          "group": "techArchitect@7"
+        }
+      ],
+      "techArchitect.menu.newDiagram": [
+        {
+          "submenu": "techArchitect.menu.newDiagram.single",
+          "group": "1_new@1"
+        },
+        {
+          "command": "techArchitect.projects.configureSources",
+          "group": "2_sources@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "techArchitect.newDiagram.use-case",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.class",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.sequence",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.communication",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.activity",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.object",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.component",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-logical",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-mysql",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-postgresql",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-sqlserver",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.flow",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.gantt",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.web-component",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newDiagram.folder",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.diagram.linkSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isSql"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.linked"
+        },
+        {
+          "command": "techArchitect.diagram.linkFolder",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isFolder"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkFolder",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.folderLinked"
+        },
+        {
+          "command": "techArchitect.projects.revealInExplorer",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.revealInOS",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.copyPath",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.copyRelativePath",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.styles.reopenWith",
+          "when": "resourceScheme == tad-styles"
+        },
+        {
+          "command": "techArchitect.projects.addToDiagram",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.use-case",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.class",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.sequence",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.communication",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.activity",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.object",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.component",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-logical",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-mysql",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-postgresql",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-sqlserver",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.flow",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.gantt",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.web-component",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.folder",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.deleteDiagram",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.diagram.applySql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.pendingSql"
+        },
+        {
+          "command": "techArchitect.diagram.discardSql",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.pendingSql"
+        },
+        {
+          "command": "techArchitect.diagram.languages",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isClass"
+        },
+        {
+          "command": "techArchitect.diagram.createClasses",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isClass"
+        },
+        {
+          "command": "techArchitect.diagram.createFolders",
+          "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isFolder"
+        },
+        {
+          "command": "techArchitect.code.showDiagrams",
+          "when": "resourceExtname =~ /^\\.(java|kt|cs|ts|js|py|php|rs|go)$/"
+        },
+        {
+          "command": "techArchitect.useCases.open",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.useCases.newFolder",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.useCases.renameFolder",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.useCases.remove",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.copy",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.projects.paste",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.diagram.makeSource",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.diagram.openSource",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "techArchitect.projects.filter",
+          "when": "view == techArchitect.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "techArchitect.projects.refresh",
+          "when": "view == techArchitect.projects",
+          "group": "navigation@2"
+        },
+        {
+          "submenu": "techArchitect.menu.newDiagram",
+          "group": "1_new@1",
+          "when": "view == techArchitect.projects"
+        },
+        {
+          "submenu": "techArchitect.menu.project",
+          "group": "1_new@2",
+          "when": "view == techArchitect.projects"
+        }
+      ],
+      "view/item/context": [
+        {
+          "submenu": "techArchitect.menu.newDiagram",
+          "group": "1_new@1",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-link|uc-node|uc-derived|uc-relation|use-cases)$/)"
+        },
+        {
+          "submenu": "techArchitect.menu.project",
+          "group": "1_new@2",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)|use-case-general/)"
+        },
+        {
+          "command": "techArchitect.diagram.showSource",
+          "when": "view == techArchitect.projects && viewItem =~ /^diagram/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "techArchitect.diagram.linkSql",
+          "when": "view == techArchitect.projects && viewItem =~ /sql/",
+          "group": "3_link@1"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkSql",
+          "when": "view == techArchitect.projects && viewItem =~ /sql/",
+          "group": "3_link@2"
+        },
+        {
+          "command": "techArchitect.diagram.linkFolder",
+          "when": "view == techArchitect.projects && viewItem =~ /folder-diagram/ && !(viewItem =~ /project-diagram/)",
+          "group": "3_link@3"
+        },
+        {
+          "command": "techArchitect.diagram.unlinkFolder",
+          "when": "view == techArchitect.projects && viewItem =~ /folder-diagram/ && !(viewItem =~ /project-diagram/)",
+          "group": "3_link@4"
+        },
+        {
+          "command": "techArchitect.projects.revealInExplorer",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "4_reveal@1"
+        },
+        {
+          "command": "techArchitect.projects.revealInOS",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "4_reveal@2"
+        },
+        {
+          "command": "techArchitect.projects.copyPath",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "5_copy@1"
+        },
+        {
+          "command": "techArchitect.projects.copyRelativePath",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "5_copy@2"
+        },
+        {
+          "command": "techArchitect.projects.filter",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "9_filter@1"
+        },
+        {
+          "command": "techArchitect.diagram.openCode",
+          "when": "view == techArchitect.projects && viewItem =~ /^diagram/",
+          "group": "2_open@2"
+        },
+        {
+          "command": "techArchitect.diagram.openStyles",
+          "when": "view == techArchitect.projects && viewItem =~ /^diagram/",
+          "group": "2_open@3"
+        },
+        {
+          "command": "techArchitect.projects.addToDiagram",
+          "when": "view == techArchitect.projects && !(viewItem =~ /^diagram/) && !(viewItem =~ /^(uc-|use-cases)/)",
+          "group": "2_open@4"
+        },
+        {
+          "command": "techArchitect.projects.deleteDiagram",
+          "when": "view == techArchitect.projects && viewItem =~ /^(diagram|folder|file)/",
+          "group": "7_delete@1"
+        },
+        {
+          "command": "techArchitect.diagram.languages",
+          "when": "view == techArchitect.projects && viewItem =~ /class-diagram/",
+          "group": "3_link@5"
+        },
+        {
+          "command": "techArchitect.diagram.createClasses",
+          "when": "view == techArchitect.projects && viewItem =~ /class-diagram/",
+          "group": "3_link@6"
+        },
+        {
+          "command": "techArchitect.code.showDiagrams",
+          "when": "view == techArchitect.projects && viewItem == file && resourceExtname =~ /^\\.(java|kt|cs|ts|js|py|php|rs|go)$/",
+          "group": "2_open@5"
+        },
+        {
+          "command": "techArchitect.useCases.newFolder",
+          "when": "view == techArchitect.projects && viewItem =~ /use-case-general|^uc-folder$/",
+          "group": "0_usecase@1"
+        },
+        {
+          "command": "techArchitect.useCases.renameFolder",
+          "when": "view == techArchitect.projects && viewItem == uc-folder",
+          "group": "0_usecase@2"
+        },
+        {
+          "command": "techArchitect.useCases.remove",
+          "when": "view == techArchitect.projects && viewItem =~ /^uc-(folder|link)$/",
+          "group": "0_usecase@3"
+        },
+        {
+          "command": "techArchitect.projects.copy",
+          "when": "view == techArchitect.projects && viewItem =~ /^diagram/ && !(viewItem =~ /use-case-general/)",
+          "group": "3_instance@1"
+        },
+        {
+          "command": "techArchitect.projects.paste",
+          "when": "view == techArchitect.projects && techArchitect.projects.canPaste && !(viewItem =~ /^(uc-|use-cases)|use-case-general/) && viewItem != element && viewItem != part",
+          "group": "3_instance@2"
+        },
+        {
+          "command": "techArchitect.diagram.makeSource",
+          "when": "view == techArchitect.projects && viewItem =~ /diagram-instance/",
+          "group": "3_instance@4"
+        },
+        {
+          "command": "techArchitect.diagram.openSource",
+          "when": "view == techArchitect.projects && viewItem =~ /diagram-instance/",
+          "group": "3_instance@3"
+        }
+      ],
+      "techArchitect.menu.newDiagram.single": [
+        {
+          "command": "techArchitect.newDiagram.use-case",
+          "group": "1_uml@1"
+        },
+        {
+          "command": "techArchitect.newDiagram.class",
+          "group": "1_uml@2"
+        },
+        {
+          "command": "techArchitect.newDiagram.sequence",
+          "group": "1_uml@3"
+        },
+        {
+          "command": "techArchitect.newDiagram.communication",
+          "group": "1_uml@4"
+        },
+        {
+          "command": "techArchitect.newDiagram.activity",
+          "group": "1_uml@5"
+        },
+        {
+          "command": "techArchitect.newDiagram.object",
+          "group": "1_uml@6"
+        },
+        {
+          "command": "techArchitect.newDiagram.component",
+          "group": "1_uml@7"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-logical",
+          "group": "2_er@1"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-mysql",
+          "group": "2_er@2"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-postgresql",
+          "group": "2_er@3"
+        },
+        {
+          "command": "techArchitect.newDiagram.er-sqlserver",
+          "group": "2_er@4"
+        },
+        {
+          "command": "techArchitect.newDiagram.flow",
+          "group": "3_loose@1"
+        },
+        {
+          "command": "techArchitect.newDiagram.gantt",
+          "group": "3_loose@3"
+        },
+        {
+          "command": "techArchitect.newDiagram.web-component",
+          "group": "3_loose@4"
+        },
+        {
+          "command": "techArchitect.newDiagram.folder",
+          "group": "3_loose@5"
+        }
+      ],
+      "techArchitect.menu.project": [
+        {
+          "command": "techArchitect.newProject",
+          "group": "1_new@1"
+        },
+        {
+          "submenu": "techArchitect.menu.projectDiagram.single",
+          "group": "1_new@2"
+        },
+        {
+          "command": "techArchitect.newUmlNode",
+          "group": "1_new@3"
+        }
+      ],
+      "techArchitect.menu.projectDiagram.single": [
+        {
+          "command": "techArchitect.newProjectDiagram.use-case",
+          "group": "1_uml@1"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.class",
+          "group": "1_uml@2"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.sequence",
+          "group": "1_uml@3"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.communication",
+          "group": "1_uml@4"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.activity",
+          "group": "1_uml@5"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.object",
+          "group": "1_uml@6"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.component",
+          "group": "1_uml@7"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-logical",
+          "group": "2_er@1"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-mysql",
+          "group": "2_er@2"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-postgresql",
+          "group": "2_er@3"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.er-sqlserver",
+          "group": "2_er@4"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.flow",
+          "group": "3_loose@1"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.gantt",
+          "group": "3_loose@3"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.web-component",
+          "group": "3_loose@4"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.folder",
+          "group": "3_loose@5"
+        }
+      ]
+    },
+    "submenus": [
+      {
+        "id": "techArchitect.menu.newDiagram",
+        "label": "Diagrama"
+      },
+      {
+        "id": "techArchitect.menu.newDiagram.single",
+        "label": "Nuevo diagrama"
+      },
+      {
+        "id": "techArchitect.menu.project",
+        "label": "Proyecto diagrama"
+      },
+      {
+        "id": "techArchitect.menu.projectDiagram.single",
+        "label": "Nuevo diagrama"
+      }
+    ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "techArchitect",
+          "title": "TechArchitect",
+          "icon": "media/styles.svg"
+        }
+      ],
+      "activitybar": [
+        {
+          "id": "techArchitectTools",
+          "title": "TechArchitect",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "techArchitect": [
+        {
+          "type": "webview",
+          "id": "techArchitect.styles",
+          "name": "Estilos del diagrama",
+          "icon": "media/styles.svg",
+          "contextualTitle": "TechArchitect"
+        }
+      ],
+      "techArchitectTools": [
+        {
+          "id": "techArchitect.projects",
+          "name": "Proyectos",
+          "contextualTitle": "TechArchitect"
+        },
+        {
+          "type": "webview",
+          "id": "techArchitect.views",
+          "name": "Vistas",
+          "contextualTitle": "TechArchitect",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "techArchitect.projects",
+        "contents": "Abre una carpeta para ver sus diagramas.\n[Abrir carpeta](command:vscode.openFolder)",
+        "when": "workbenchState == empty"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "techArchitect.projects.deleteDiagram",
+        "key": "delete",
+        "when": "focusedView == techArchitect.projects && !inputFocus"
+      },
+      {
+        "command": "techArchitect.projects.copy",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "focusedView == techArchitect.projects && !inputFocus"
+      },
+      {
+        "command": "techArchitect.projects.paste",
+        "key": "ctrl+v",
+        "mac": "cmd+v",
+        "when": "focusedView == techArchitect.projects && !inputFocus"
+      }
+    ]
+  },
+  "scripts": {
+    "build:webview": "npm --prefix .. run build:vscode",
+    "compile": "npm run templates && tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "build": "npm run build:webview && npm run compile",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --skip-license",
+    "templates": "node ../node_modules/esbuild/bin/esbuild ../src/app/home/new-project/templates/index.ts --bundle --platform=node --format=cjs --outfile=out/templates.js --log-level=warning"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.19",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  }
+}
