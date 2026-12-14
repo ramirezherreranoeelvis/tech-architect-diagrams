@@ -1,0 +1,858 @@
+import * as vscode from 'vscode';
+import { diagramRole, instancesOf, makeSource, onDidChangeInstances, pasteInstances, sourceOf } from './diagram-instances';
+import { type ContentEntry, ownedIn, ownsLink, editContents, entryOf, entryUri, isFolderItem, itemsAt, linkPath, moved, readContents, registerUseCaseContents, renamedFolder, withFolder, withLink, without } from './use-case-contents';
+import { USE_CASES_FOLDER, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isUseCasesFolder, promoteUseCase, useCasesFolder, useCasesOfItem } from './use-cases';
+import { diagramsWith, linkToGeneral, useCaseIdsInDiagrams } from './use-case-links';
+import * as path from 'path';
+import { log } from './diagram-editor';
+import { NEW_DIAGRAMS, typeFromFileName } from './diagram-types';
+import { SOURCE_FILE, configOf, findSourceConfigs, sourceTemplate, type SourceConfig } from './source-config';
+import { PROJECT_FOLDER, diagramElements, insideTad, isNodeFile, mirrorOf, projectOf, readCode, readManifest, realOf, type DiagramElement, type TadProject } from './tad-project';
+
+/**
+ * "Proyectos" en la barra izquierda (contenedor TechArchitect): un explorador como el de VS Code que solo
+ * muestra los diagramas (.tad) y las carpetas que llevan a ellos. Con clic derecho se eligen otros tipos
+ * de archivo para ver también (p. ej. .java) o que se vean todas las carpetas. La carpeta del espacio de
+ * trabajo se ve siempre como nodo: su menú contextual hace de clic en el vacío del explorador.
+ *
+ * Proyectos diagrama (una carpeta `.tad`, ver tad-project.ts): `.tad` no se ve. Sus diagramas y nodos sueltos
+ * aparecen sobre la carpeta real a la que corresponden, como en el editor web: cada diagrama con sus
+ * elementos, y cada elemento (o nodo suelto) con sus atributos y métodos. La carpeta del proyecto lleva su
+ * nombre al lado.
+ *
+ * Diagramas independientes: un `techarchitect.properties` (ver source-config.ts) dice qué código se lee
+ * en su carpeta; esos archivos se ven aquí junto a los diagramas para poder arrastrarlos.
+ *
+ * Los elementos del árbol son Uri: las de archivos y carpetas, iguales que en el explorador (los comandos
+ * del menú contextual las reciben igual); los diagramas y nodos del proyecto, con su ruta real dentro de
+ * `.tad`. Un elemento de un diagrama es la Uri del diagrama con `#element:<n>`, y una parte, con
+ * `#part:<n>:<m>`.
+ */
+export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode.TreeDragAndDropController<vscode.Uri> {
+      static readonly id = 'techArchitect.projects';
+      static readonly filterCommand = 'techArchitect.projects.filter';
+      static readonly refreshCommand = 'techArchitect.projects.refresh';
+      static readonly sourcesCommand = 'techArchitect.projects.configureSources';
+
+      readonly dragMimeTypes = ['text/uri-list'];
+      /** Soltar en "Casos de uso" casos de uso (o sistemas) arrastrados desde el propio árbol: suben a generales. */
+      readonly dropMimeTypes = ['application/vnd.code.tree.techarchitect.projects', 'text/uri-list'];
+
+      private readonly changed = new vscode.EventEmitter<vscode.Uri | undefined | void>();
+      readonly onDidChangeTreeData = this.changed.event;
+      /** Carpetas con algún archivo visible dentro (a cualquier profundidad), por Uri. */
+      private visibleFolders?: Promise<Set<string>>;
+      private readonly kinds = new Map<string, vscode.FileType>();
+      /** Configuraciones de lectura de código (búsqueda en curso) y las ya leídas, para `shows`. */
+      private configsFound?: Promise<SourceConfig[]>;
+      private configs: SourceConfig[] = [];
+      /** Lo que se muestra de un proyecto o de un diagrama del proyecto (getTreeItem no puede esperar). */
+      private readonly projectNames = new Map<string, string>();
+      private readonly elements = new Map<string, DiagramElement[]>();
+      /** Proyecto de cada carpeta ya listada (el `.tad` más cercano), por Uri. */
+      private readonly projects = new Map<string, Promise<TadProject | undefined>>();
+      private pending?: ReturnType<typeof setTimeout>;
+
+      constructor(private readonly state: vscode.Memento, private readonly extensionUri: vscode.Uri) {}
+
+      /** Ícono del explorador web (media/tree): `project`, `diagram`, `element-<figura>`, `node-<figura>`, `part-<tipo>`. */
+      /** Fuente de verdad (ícono verde) o instancia (ícono ámbar) de un diagrama copiado con Ctrl+C / Ctrl+V. */
+      private markRole(item: vscode.TreeItem, uri: vscode.Uri): void {
+            const role = diagramRole(uri);
+            if (!role) return;
+            item.iconPath = this.icon(role === 'source' ? 'diagram-source' : 'diagram-instance');
+            item.contextValue = `${item.contextValue ?? ''} diagram-${role}`;
+            const tag = role === 'source' ? 'fuente de verdad' : 'instancia';
+            item.description = item.description ? `${item.description} · ${tag}` : tag;
+            const source = sourceOf(uri);
+            item.tooltip = role === 'source'
+                  ? `${item.tooltip ?? ''}\nFuente de verdad de ${instancesOf(uri).length} instancia(s): lo que cambies aquí o en ellas se copia en todas.`
+                  : `${item.tooltip ?? ''}\nInstancia de ${source ? vscode.workspace.asRelativePath(source) : '?'}: es un espejo de su fuente de verdad.`;
+      }
+
+      private icon(name: string): { light: vscode.Uri; dark: vscode.Uri } {
+            const tree = vscode.Uri.joinPath(this.extensionUri, 'media', 'tree');
+            return { light: vscode.Uri.joinPath(tree, `${name}-light.svg`), dark: vscode.Uri.joinPath(tree, `${name}-dark.svg`) };
+      }
+
+      static register(context: vscode.ExtensionContext): void {
+            const view = new ProjectsView(context.globalState, context.extensionUri);
+            const watcher = vscode.workspace.createFileSystemWatcher('**/*', false, true, false);
+            // Cambios de contenido que cambian el árbol: la lectura de código, el nombre de un proyecto y el código de sus diagramas.
+            const contents = [SOURCE_FILE, `${PROJECT_FOLDER}/**/*.tad`]
+                  .map(pattern => vscode.workspace.createFileSystemWatcher(`**/${pattern}`, true, false, true));
+            const tree = vscode.window.createTreeView(ProjectsView.id, { treeDataProvider: view, dragAndDropController: view, showCollapseAll: true, canSelectMany: true });
+            projects = { view, tree };
+            context.subscriptions.push(
+                  tree,
+                  watcher,
+                  ...contents,
+                  ...contents.map(content => content.onDidChange(() => view.refreshSoon())),
+                  watcher.onDidCreate(() => view.refreshSoon()),
+                  watcher.onDidDelete(() => view.refreshSoon()),
+                  vscode.workspace.onDidChangeWorkspaceFolders(() => view.refresh()),
+                  vscode.commands.registerCommand(ProjectsView.refreshCommand, () => view.refresh()),
+                  vscode.commands.registerCommand(ProjectsView.filterCommand, () => view.chooseFilter()),
+                  vscode.commands.registerCommand(ProjectsView.sourcesCommand, (uri?: vscode.Uri) => view.configureSources(uri)),
+                  registerUseCaseContents(() => view.refresh()),
+                  onDidChangeInstances(() => view.refreshSoon()),
+                  // Ctrl+C / Ctrl+V: la copia es una instancia del diagrama copiado (que queda como fuente de verdad).
+                  vscode.commands.registerCommand('techArchitect.projects.copy', (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
+                        const picked = (uris?.length ? uris : uri ? [uri] : selectedInProjects()).filter(item => !item.fragment && /\.(tad|tadiagram)$/i.test(item.path) && !isGeneralUseCase(item));
+                        if (!picked.length) return;
+                        copiedDiagrams = picked;
+                        void vscode.commands.executeCommand('setContext', 'techArchitect.projects.canPaste', true);
+                        vscode.window.setStatusBarMessage(`Copiado: ${picked.map(item => path.posix.basename(item.path)).join(', ')} (Ctrl+V pega una instancia)`, 4000);
+                  }),
+                  vscode.commands.registerCommand('techArchitect.projects.paste', async (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        if (!target || !copiedDiagrams.length) return;
+                        if (/^uc|ucn:|ucd:|ucr:/.test(target.fragment) || isUseCasesFolder(target) || isGeneralUseCase(target)) {
+                              void vscode.window.showInformationMessage('Las instancias se pegan en una carpeta del proyecto, no en "Casos de uso".');
+                              return;
+                        }
+                        const created = await pasteInstances(copiedDiagrams, target);
+                        view.refresh();
+                        if (created[0]) await revealInProjects(created[0], { focus: true });
+                  }),
+                  // Una instancia: abre su fuente de verdad (y la muestra en Proyectos).
+                  vscode.commands.registerCommand('techArchitect.diagram.openSource', async (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        const source = target && sourceOf(target.with({ fragment: '' }));
+                        if (!source) return;
+                        await vscode.commands.executeCommand('vscode.openWith', source, 'techArchitect.diagram');
+                        await revealInProjects(source, { focus: false });
+                  }),
+                  vscode.commands.registerCommand('techArchitect.diagram.makeSource', async (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        if (target) { await makeSource(target.with({ fragment: '' })); view.refresh(); }
+                  }),
+                  // Clic en un caso de uso general: se ve solo el caso, y de paso se abre su carpeta.
+                  vscode.commands.registerCommand('techArchitect.useCases.open', async (uri: vscode.Uri) => {
+                        await vscode.commands.executeCommand('vscode.openWith', uri, 'techArchitect.diagram', OPEN_KEEPING_FOCUS);
+                        await tree.reveal(uri, { expand: true, select: true, focus: false }).then(undefined, () => undefined);
+                  }),
+                  vscode.commands.registerCommand('techArchitect.useCases.newFolder', (uri?: vscode.Uri) => uri && view.newUseCaseFolder(uri)),
+                  vscode.commands.registerCommand('techArchitect.useCases.renameFolder', (uri?: vscode.Uri) => uri && view.renameUseCaseFolder(uri)),
+                  vscode.commands.registerCommand('techArchitect.useCases.remove', (uri?: vscode.Uri, uris?: vscode.Uri[]) => view.removeUseCaseEntries(uris?.length ? uris : uri ? [uri] : [])),
+            );
+      }
+
+      /** Dónde está una entrada de un caso de uso general: el caso y la carpeta (vacía: su raíz); un vínculo, en la suya. */
+      private useCaseHost(uri: vscode.Uri): { node: vscode.Uri; folders: string[] } | undefined {
+            if (!uri.fragment && isGeneralUseCase(uri)) return { node: uri, folders: [] };
+            if (/^uc[ndr]:/.test(uri.fragment)) return { node: uri.with({ fragment: '' }), folders: [] };
+            const entry = entryOf(uri);
+            return entry && { node: entry.node, folders: entry.folders };
+      }
+
+      /** Diagramas vinculados que ya no están (se muestran avisando). */
+      private readonly missingLinks = new Set<string>();
+      /** Vínculos a diagramas que viven en su caso de uso (se crearon ahí). */
+      private readonly ownedLinks = new Set<string>();
+      /** Casos generales con contenido (diagramas vinculados, carpetas): se ven como carpeta. Sin él, solo el caso. */
+      private readonly useCaseFolderMode = new Set<string>();
+      /** Casos generales que no están en ningún diagrama (sin contenido): no se despliegan. */
+      private readonly useCaseUnused = new Set<string>();
+      /** Las relaciones mostradas (`ucr:`): su texto y el diagrama donde están. */
+      private readonly relationItems = new Map<string, { label: string; description: string; diagram?: vscode.Uri }>();
+
+      /** Lo que se ve al desplegar un caso: los diagramas de casos de uso que lo tienen y sus relaciones en ellos. */
+      private async useCaseUsage(node: vscode.Uri): Promise<vscode.Uri[]> {
+            const id = generalUseCaseId(node) ?? '';
+            const found: vscode.Uri[] = [];
+            const project = await projectOf(node);
+            if (project) this.useCaseProjects.set(node.toString(), project.root);
+            const relations: vscode.Uri[] = [];
+            const diagrams = await diagramsWith(id, node).catch(error => { log.warn(`Casos de uso: no se pudo buscar dónde está ${id}: ${error}`); return []; });
+            for (const diagram of diagrams) {
+                  const relative = await linkPath(node, diagram.uri) ?? vscode.workspace.asRelativePath(diagram.uri, false);
+                  found.push(node.with({ fragment: `ucd:${relative}` }));
+                  const code = (await readCode(diagram.uri)).code;
+                  useCaseRelations(code, id).forEach((relation, index) => {
+                        const uri = node.with({ fragment: `ucr:${relative}|${index}` });
+                        const name = path.posix.basename(relative).replace(/\.use-case\.tad$/i, '');
+                        this.relationItems.set(uri.toString(), {
+                              label: `${relation.kind} ${relation.outgoing ? '→' : '←'} ${relation.other}`,
+                              description: diagrams.length > 1 ? `en ${name}` : '',
+                              diagram: diagram.uri,
+                        });
+                        relations.push(uri);
+                  });
+            }
+            log.info(`Casos de uso: ${id} está en ${diagrams.length} diagrama(s), ${relations.length} relación(es)`);
+            return [...found, ...relations];
+      }
+
+      async newUseCaseFolder(uri: vscode.Uri): Promise<void> {
+            const host = this.useCaseHost(uri);
+            if (!host) return;
+            const existing = itemsAt(await readContents(host.node), host.folders) ?? [];
+            const name = await vscode.window.showInputBox({
+                  title: 'Nueva carpeta en el caso de uso', prompt: 'Una carpeta solo para ordenar (no existe en el disco)', placeHolder: 'Secuencias',
+                  validateInput: value => !value.trim() ? 'Escribe un nombre.' : existing.some(item => isFolderItem(item) && item.folder === value.trim()) ? 'Ya hay una carpeta con ese nombre aquí.' : undefined,
+            });
+            if (!name?.trim()) return;
+            await editContents(host.node, contents => withFolder(contents, host.folders, name.trim()));
+            this.refresh();
+      }
+
+      async renameUseCaseFolder(uri: vscode.Uri): Promise<void> {
+            const entry = entryOf(uri);
+            if (!entry || entry.diagram !== undefined || !entry.folders.length) return;
+            const current = entry.folders.at(-1)!;
+            const siblings = itemsAt(await readContents(entry.node), entry.folders.slice(0, -1)) ?? [];
+            const name = await vscode.window.showInputBox({
+                  title: 'Renombrar carpeta', value: current,
+                  validateInput: value => !value.trim() ? 'Escribe un nombre.' : value.trim() !== current && siblings.some(item => isFolderItem(item) && item.folder === value.trim()) ? 'Ya hay una carpeta con ese nombre aquí.' : undefined,
+            });
+            if (!name?.trim() || name.trim() === current) return;
+            await editContents(entry.node, contents => renamedFolder(contents, entry, name.trim()));
+            this.refresh();
+      }
+
+      /** Quita carpetas y vínculos de un caso de uso (los diagramas no se tocan). */
+      async removeUseCaseEntries(uris: readonly vscode.Uri[]): Promise<void> {
+            const entries = uris.map(entryOf).filter((entry): entry is ContentEntry => !!entry);
+            if (!entries.length) return;
+            // Los diagramas que viven en el caso (creados ahí) no quedan sueltos: se eliminan (a la papelera), avisando.
+            const owned: vscode.Uri[] = [];
+            for (const entry of entries) {
+                  const project = await projectOf(entry.node);
+                  for (const link of await ownedIn(entry.node, await readContents(entry.node), entry)) if (project) owned.push(vscode.Uri.joinPath(project.root, ...link.split('/')));
+            }
+            if (owned.length) {
+                  const remove = 'Quitar y eliminar';
+                  const answer = await vscode.window.showWarningMessage(owned.length === 1 ? `¿Eliminar ${path.posix.basename(owned[0].path)}?` : `¿Eliminar ${owned.length} diagramas?`, {
+                        modal: true, detail: `${owned.map(uri => path.posix.basename(uri.path)).join('\n')}\n\nViven en el caso de uso (se crearon ahí): se moverán a la papelera.`,
+                  }, remove);
+                  if (answer !== remove) return;
+                  for (const uri of owned) await vscode.workspace.fs.delete(uri, { useTrash: true }).then(undefined, () => undefined);
+            }
+            const folders = entries.filter(entry => entry.diagram === undefined);
+            if (folders.length && !owned.length) {
+                  const remove = 'Quitar';
+                  const answer = await vscode.window.showWarningMessage(folders.length === 1 ? `¿Quitar la carpeta ${folders[0].folders.at(-1)}?` : `¿Quitar ${folders.length} carpetas?`,
+                        { modal: true, detail: 'Se quitan del caso de uso con sus vínculos. Los diagramas no se tocan.' }, remove);
+                  if (answer !== remove) return;
+            }
+            for (const entry of entries) await editContents(entry.node, contents => without(contents, entry));
+            this.refresh();
+      }
+
+      /**
+       * En la carpeta de un caso general: el propio caso (`ucn:`, la fuente de verdad) y los diagramas de casos de uso que
+       * lo tienen (`ucd:<ruta>`, por su id). Estos no se agregan ni se quitan aquí: solo muestran el vínculo, al revés.
+       */
+      private useCaseSourceItem(uri: vscode.Uri): vscode.TreeItem {
+            const node = uri.with({ fragment: '' });
+            const project = this.useCaseProjects.get(node.toString());
+            if (uri.fragment === 'ucn:') {
+                  const element = this.elements.get(node.toString())?.[0];
+                  const item = new vscode.TreeItem(element?.label ?? element?.id ?? path.posix.basename(node.path), vscode.TreeItemCollapsibleState.Collapsed);
+                  item.id = uri.toString();
+                  item.description = 'caso de uso · fuente de verdad';
+                  item.tooltip = 'El caso de uso general: lo que cambies aquí llega a todos los diagramas que lo tienen.';
+                  item.iconPath = this.icon('node-usecase');
+                  item.contextValue = 'uc-node';
+                  item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [node, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+                  return item;
+            }
+            if (uri.fragment.startsWith('ucr:')) {
+                  const relation = this.relationItems.get(uri.toString());
+                  const item = new vscode.TreeItem(relation?.label ?? 'relación', vscode.TreeItemCollapsibleState.None);
+                  item.id = uri.toString();
+                  item.description = relation?.description;
+                  item.tooltip = 'Relación del caso de uso en su diagrama de casos de uso.';
+                  item.iconPath = new vscode.ThemeIcon(relation?.label.includes('←') ? 'arrow-left' : 'arrow-right');
+                  item.contextValue = 'uc-relation';
+                  if (relation?.diagram) item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [relation.diagram, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+                  return item;
+            }
+            const relative = uri.fragment.slice('ucd:'.length);
+            const file = path.posix.basename(relative);
+            const item = new vscode.TreeItem(file.replace(/\.use-case\.tad$/i, ''), vscode.TreeItemCollapsibleState.None);
+            item.id = uri.toString();
+            item.description = 'Casos de uso · lo contiene';
+            item.tooltip = `${relative}\nDiagrama de casos de uso que tiene este caso (vinculado por su id). Se muestra solo: para quitarlo, quítalo de ese diagrama.`;
+            item.iconPath = this.icon('diagram');
+            item.contextValue = 'uc-derived';
+            if (project) item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [vscode.Uri.joinPath(project, ...relative.split('/')), 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+            return item;
+      }
+
+      /** Una carpeta ficticia o un diagrama vinculado de un caso de uso general. */
+      private useCaseEntryItem(uri: vscode.Uri, entry: ContentEntry): vscode.TreeItem {
+            if (entry.diagram === undefined) {
+                  const item = new vscode.TreeItem(entry.folders.at(-1) ?? '?', vscode.TreeItemCollapsibleState.Collapsed);
+                  item.id = uri.toString();
+                  item.iconPath = new vscode.ThemeIcon('folder');
+                  item.tooltip = 'Carpeta del caso de uso (solo para ordenar: no existe en el disco). Arrastra aquí diagramas para vincularlos.';
+                  item.contextValue = 'uc-folder';
+                  return item;
+            }
+            const file = path.posix.basename(entry.diagram);
+            const type = typeFromFileName(vscode.Uri.file(file));
+            const item = new vscode.TreeItem(type ? file.slice(0, -(type.length + '..tad'.length)) : file.replace(/\.(tad|tadiagram)$/i, ''), vscode.TreeItemCollapsibleState.None);
+            item.id = uri.toString();
+            const missing = this.missingLinks.has(uri.toString());
+            const owned = this.ownedLinks.has(uri.toString());
+            const title = NEW_DIAGRAMS.find(diagram => diagram.type === type)?.title;
+            item.description = missing ? 'no existe' : owned ? `${title ?? 'Diagrama'} · del caso` : title;
+            item.tooltip = owned ? `Vive en este caso de uso (es su fuente de verdad): ${entry.diagram}` : `Vinculado: ${entry.diagram}${missing ? ' (ya no existe)' : ''}`;
+            item.iconPath = missing ? new vscode.ThemeIcon('warning') : this.icon('diagram');
+            item.contextValue = 'uc-link';
+            const project = this.useCaseProjects.get(entry.node.toString());
+            if (project && !missing) item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [vscode.Uri.joinPath(project, ...entry.diagram.split('/')), 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+            return item;
+      }
+
+      /** La carpeta del proyecto de cada caso general listado (getTreeItem no puede esperar). */
+      private readonly useCaseProjects = new Map<string, vscode.Uri>();
+
+      /** Lo que hay en un caso general o en una de sus carpetas. */
+      private async useCaseChildren(node: vscode.Uri, folders: string[]): Promise<vscode.Uri[]> {
+            const items = itemsAt(await readContents(node), folders) ?? [];
+            const project = await projectOf(node);
+            if (project) this.useCaseProjects.set(node.toString(), project.root);
+            const children: vscode.Uri[] = [];
+            for (const item of items) {
+                  const uri = entryUri(isFolderItem(item) ? { node, folders: [...folders, item.folder] } : { node, folders, diagram: item.diagram });
+                  if (!isFolderItem(item)) {
+                        const target = project && vscode.Uri.joinPath(project.root, ...item.diagram.split('/'));
+                        const exists = !!target && await vscode.workspace.fs.stat(target).then(() => true, () => false);
+                        if (exists) this.missingLinks.delete(uri.toString()); else this.missingLinks.add(uri.toString());
+                        if (await ownsLink(node, item.diagram)) this.ownedLinks.add(uri.toString()); else this.ownedLinks.delete(uri.toString());
+                  }
+                  children.push(uri);
+            }
+            return children;
+      }
+
+      getTreeItem(uri: vscode.Uri): vscode.TreeItem {
+            if (/^uc[ndr]:/.test(uri.fragment)) return this.useCaseSourceItem(uri);
+            const entry = entryOf(uri);
+            if (entry) return this.useCaseEntryItem(uri, entry);
+            if (uri.fragment) return this.elementItem(uri);
+            // "Casos de uso" del proyecto: una abstracción (no se borra); dentro, los casos de uso generales.
+            if (isUseCasesFolder(uri)) {
+                  const item = new vscode.TreeItem('Casos de uso', vscode.TreeItemCollapsibleState.Collapsed);
+                  item.id = `use-cases:${uri.toString()}`;
+                  item.description = 'del proyecto';
+                  item.tooltip = 'Casos de uso generales del proyecto: arrastra aquí un caso de uso (o un sistema) de un diagrama para que sea general, y de aquí a los diagramas.';
+                  item.iconPath = this.icon('node-usecase');
+                  item.contextValue = 'use-cases';
+                  return item;
+            }
+            const folder = this.kinds.get(uri.toString()) === vscode.FileType.Directory;
+            const item = new vscode.TreeItem(uri, folder ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+            const name = path.posix.basename(uri.path);
+            item.tooltip = vscode.workspace.asRelativePath(uri, true);
+
+            // Carpeta del espacio de trabajo: se ve siempre (abierta si es la única), para poder usar su menú
+            // contextual (nuevo diagrama, proyecto diagrama…) como el clic en el vacío del explorador.
+            const roots = vscode.workspace.workspaceFolders ?? [];
+            if (roots.some(root => samePath(root.uri) === samePath(uri))) {
+                  item.iconPath = new vscode.ThemeIcon('root-folder');
+                  if (roots.length === 1) item.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            }
+            // Carpeta de un proyecto diagrama (tiene `.tad`): su nombre al lado.
+            const project = folder ? this.projectNames.get(uri.toString()) : undefined;
+            if (project !== undefined) {
+                  item.description = `proyecto ${project}`;
+                  item.iconPath = this.icon('project');
+            }
+
+            // Lo que vive en `.tad` se ve sobre su carpeta real: diagramas del proyecto y nodos sueltos.
+            if (insideTad(uri) && !folder) {
+                  item.tooltip = `${vscode.workspace.asRelativePath(realOf(uri), true)} (en ${PROJECT_FOLDER})`;
+                  const elements = this.elements.get(uri.toString());
+                  if (isNodeFile(uri)) {
+                        const element = elements?.[0];
+                        item.label = name.slice(0, -'.uml.tad'.length);
+                        item.description = element?.keyword ?? 'nodo UML';
+                        // Un caso de uso general: su nombre, y su id al lado.
+                        if (isGeneralUseCase(uri)) {
+                              // Como una carpeta: sus carpetas y diagramas vinculados; el clic abre el caso y la despliega.
+                              if (element) { item.label = element.label ?? element.id; item.description = element.id; }
+                              item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+                              if (!this.useCaseFolderMode.has(uri.toString())) {
+                                    item.iconPath = this.icon('node-usecase');
+                                    if (this.useCaseUnused.has(uri.toString())) item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+                                    item.tooltip = `${item.tooltip}\nAl desplegarlo: los diagramas donde está y sus relaciones.`;
+                              } else item.iconPath = new vscode.ThemeIcon('folder');
+                              item.contextValue = 'diagram uml-node use-case-general';
+                              item.tooltip = `${item.tooltip}\nArrastra aquí diagramas para vincularlos a este caso de uso (no se mueven).`;
+                              item.command = { command: 'techArchitect.useCases.open', title: 'Abrir', arguments: [uri] };
+                              return item;
+                        }
+                        item.iconPath = this.icon(`node-${figure(element?.keyword ?? '')}`);
+                        item.collapsibleState = element && !element.parts.length ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed;
+                        item.contextValue = 'diagram uml-node';
+                  } else {
+                        const type = typeFromFileName(uri);
+                        item.label = type ? name.slice(0, -(type.length + '..tad'.length)) : name.replace(/\.(tad|tadiagram)$/i, '');
+                        item.description = NEW_DIAGRAMS.find(diagram => diagram.type === type)?.title;
+                        item.collapsibleState = elements && !elements.length || type === 'folder' ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed;
+                        item.contextValue = `${diagramContext(name)} project-diagram`;
+                        item.iconPath = this.icon('diagram');
+                        this.markRole(item, uri);
+                  }
+                  item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [uri, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+                  return item;
+            }
+            if (folder && insideTad(uri)) item.tooltip = `${vscode.workspace.asRelativePath(realOf(uri), true)} (solo en ${PROJECT_FOLDER})`;
+
+            // El menú contextual se elige por esto: vincular .sql en los ER y carpeta en los de carpetas.
+            item.contextValue = folder ? 'folder' : !isDiagram(name) ? 'file' : diagramContext(name);
+            // Los diagramas se abren siempre como diagrama, aunque VS Code tenga otro editor por defecto para .tad.
+            if (!folder && isDiagram(name)) { item.iconPath = this.icon('diagram'); this.markRole(item, uri); }
+            if (!folder) item.command = isDiagram(name)
+                  ? { command: 'vscode.openWith', title: 'Abrir', arguments: [uri, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] }
+                  : { command: 'vscode.open', title: 'Abrir', arguments: [uri, OPEN_KEEPING_FOCUS] };
+            return item;
+      }
+
+      /** Un elemento del código de un diagrama del proyecto, o una de sus partes: al hacer clic, se abre el diagrama. */
+      private elementItem(uri: vscode.Uri): vscode.TreeItem {
+            const diagram = uri.with({ fragment: '' });
+            const [kind, first, second] = uri.fragment.split(':');
+            const element = this.elements.get(diagram.toString())?.[Number(first)];
+            const part = kind === 'part' ? element?.parts[Number(second)] : undefined;
+            const item = new vscode.TreeItem(part ? part.text : element ? element.label ?? element.id : '?',
+                  !part && element?.parts.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+            if (element && !part) item.description = element.label ? `${element.keyword} ${element.id}` : element.keyword;
+            // Las partes de un nodo suelto y las de un elemento, como en la web; los nodos sueltos en verde azulado.
+            item.iconPath = this.icon(part ? `part-${part.kind === 'method' ? 'method' : 'attribute'}` : `element-${figure(element?.keyword ?? '')}`);
+            item.contextValue = part ? 'part' : 'element';
+            item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [diagram, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+            return item;
+      }
+
+      async getChildren(parent?: vscode.Uri): Promise<vscode.Uri[]> {
+            if (!parent) {
+                  // Las carpetas del espacio de trabajo como nodos (también si hay una sola): así se puede hacer
+                  // clic derecho en la raíz, que en una vista de extensión no tiene menú en el vacío.
+                  const roots = vscode.workspace.workspaceFolders ?? [];
+                  roots.forEach(root => this.kinds.set(root.uri.toString(), vscode.FileType.Directory));
+                  for (const root of roots) await this.noteProject(root.uri);
+                  return roots.map(root => root.uri);
+            }
+            const entry = entryOf(parent);
+            if (entry) return entry.diagram === undefined ? this.useCaseChildren(entry.node, entry.folders) : [];
+            if (parent.fragment === 'ucn:') return this.useCaseUsage(parent.with({ fragment: '' }));
+            if (/^uc[dr]:/.test(parent.fragment)) return [];
+            if (!parent.fragment && isGeneralUseCase(parent)) {
+                  if (!this.elements.has(parent.toString())) this.elements.set(parent.toString(), diagramElements((await readCode(parent)).code));
+                  // Solo el caso: dónde está y sus relaciones. Como carpeta: el caso (que se despliega igual) y lo vinculado.
+                  if (!this.useCaseFolderMode.has(parent.toString())) return this.useCaseUsage(parent);
+                  return [parent.with({ fragment: 'ucn:' }), ...await this.useCaseChildren(parent, [])];
+            }
+            if (parent.fragment) {
+                  const element = this.elements.get(parent.with({ fragment: '' }).toString())?.[Number(parent.fragment.split(':')[1])];
+                  return (element?.parts ?? []).map((_, index) => parent.with({ fragment: `part:${parent.fragment.split(':')[1]}:${index}` }));
+            }
+            // Un diagrama del proyecto: sus elementos; un nodo suelto: sus atributos y métodos.
+            if (insideTad(parent) && this.kinds.get(parent.toString()) !== vscode.FileType.Directory) {
+                  const { code } = await readCode(parent);
+                  const elements = diagramElements(code);
+                  this.elements.set(parent.toString(), elements);
+                  if (isNodeFile(parent)) return (elements[0]?.parts ?? []).map((_, index) => parent.with({ fragment: `part:0:${index}` }));
+                  return typeFromFileName(parent) === 'folder' ? [] : elements.map((_, index) => parent.with({ fragment: `element:${index}` }));
+            }
+
+            await this.configList();
+            const filter = this.filter();
+            const visible = filter.allFolders ? undefined : await this.folders();
+            // Una carpeta que solo existe en `.tad` (su carpeta real no está) se lista desde ahí.
+            const real = insideTad(parent) ? realOf(parent) : parent;
+            const listed: { uri: vscode.Uri; name: string; folder: boolean }[] = [];
+            const names = new Set<string>();
+            if (!insideTad(parent)) {
+                  let entries: [string, vscode.FileType][] = [];
+                  try { entries = await vscode.workspace.fs.readDirectory(parent); } catch { /* sin carpeta real */ }
+                  for (const [name, type] of entries) {
+                        const uri = vscode.Uri.joinPath(parent, name);
+                        const folder = (type & vscode.FileType.Directory) !== 0;
+                        if (folder ? name === PROJECT_FOLDER || SKIPPED_FOLDERS.has(name) || (visible && !visible.has(uri.toString())) : !this.shows(name, uri)) continue;
+                        listed.push({ uri, name, folder });
+                        names.add(name.toLowerCase());
+                  }
+            }
+            // Lo del proyecto para esta carpeta: diagramas y nodos de su copia en `.tad`, y sus carpetas que no existen aquí.
+            const project = await this.projectFor(real);
+            const mirror = project && mirrorOf(project, real);
+            if (mirror) {
+                  const entries = await vscode.workspace.fs.readDirectory(mirror).then(value => value, () => [] as [string, vscode.FileType][]);
+                  const atTop = samePath(mirror) === samePath(project.tad);
+                  for (const [name, type] of entries) {
+                        const uri = vscode.Uri.joinPath(mirror, name);
+                        const folder = (type & vscode.FileType.Directory) !== 0;
+                        if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || name === USE_CASES_FOLDER || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
+                        listed.push({ uri, name, folder });
+                  }
+                  // En la carpeta del proyecto, siempre su "Casos de uso" (aunque aún no tenga ninguno).
+                  if (atTop) listed.push({ uri: useCasesFolder(project), name: USE_CASES_FOLDER, folder: true });
+            }
+            let usedIds: Set<string> | undefined;
+            for (const child of listed) {
+                  this.kinds.set(child.uri.toString(), child.folder ? vscode.FileType.Directory : vscode.FileType.File);
+                  if (child.folder && !insideTad(child.uri)) await this.noteProject(child.uri);
+                  if (!child.folder && insideTad(child.uri)) this.elements.set(child.uri.toString(), diagramElements((await readCode(child.uri)).code));
+                  if (!child.folder && isGeneralUseCase(child.uri)) {
+                        if ((await readContents(child.uri)).length) this.useCaseFolderMode.add(child.uri.toString()); else this.useCaseFolderMode.delete(child.uri.toString());
+                        // Sin lugar en ningún diagrama (ni relaciones) y sin contenido: nada que desplegar.
+                        usedIds ??= await useCaseIdsInDiagrams(child.uri).catch(() => undefined);
+                        const unused = !this.useCaseFolderMode.has(child.uri.toString()) && !!usedIds && !usedIds.has(generalUseCaseId(child.uri) ?? '');
+                        if (unused) this.useCaseUnused.add(child.uri.toString()); else this.useCaseUnused.delete(child.uri.toString());
+                  }
+            }
+            listed.sort((a, b) => Number(b.folder) - Number(a.folder) || Number(insideTad(b.uri)) - Number(insideTad(a.uri))
+                  || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+            return listed.map(child => child.uri);
+      }
+
+      /** El proyecto (`.tad` más cercano) de una carpeta real, una vez por actualización. */
+      private projectFor(folder: vscode.Uri): Promise<TadProject | undefined> {
+            const key = folder.toString();
+            let found = this.projects.get(key);
+            if (!found) { found = projectOf(folder); this.projects.set(key, found); }
+            return found;
+      }
+
+      /** Si la carpeta tiene `.tad`, guarda el nombre de su proyecto (getTreeItem lo muestra al lado). */
+      private async noteProject(folder: vscode.Uri): Promise<void> {
+            const tad = vscode.Uri.joinPath(folder, PROJECT_FOLDER);
+            const isProject = await vscode.workspace.fs.stat(tad).then(stat => (stat.type & vscode.FileType.Directory) !== 0, () => false);
+            if (isProject) this.projectNames.set(folder.toString(), (await readManifest(tad)).name);
+            else this.projectNames.delete(folder.toString());
+      }
+
+      /** Padre en el árbol: lo de `.tad` cuelga de su carpeta real (si existe). */
+      async getParent(uri: vscode.Uri): Promise<vscode.Uri | undefined> {
+            if (uri.fragment === 'ucn:') return uri.with({ fragment: '' });
+            if (/^uc[dr]:/.test(uri.fragment)) {
+                  const node = uri.with({ fragment: '' });
+                  return this.useCaseFolderMode.has(node.toString()) ? node.with({ fragment: 'ucn:' }) : node;
+            }
+            const entry = entryOf(uri);
+            if (entry) {
+                  const folders = entry.diagram === undefined ? entry.folders.slice(0, -1) : entry.folders;
+                  return folders.length ? entryUri({ node: entry.node, folders }) : entry.node;
+            }
+            if (uri.fragment) {
+                  const [kind, first] = uri.fragment.split(':');
+                  if (kind === 'part' && isNodeFile(uri)) return uri.with({ fragment: '' });
+                  return kind === 'part' ? uri.with({ fragment: `element:${first}` }) : uri.with({ fragment: '' });
+            }
+            let parent = vscode.Uri.joinPath(uri, '..');
+            if (insideTad(parent)) {
+                  const real = realOf(parent);
+                  if (await vscode.workspace.fs.stat(real).then(() => true, () => false)) parent = real;
+            }
+            if (!vscode.workspace.getWorkspaceFolder(parent) || parent.toString() === uri.toString()) return undefined;
+            return parent;
+      }
+
+      /**
+       * Arrastrar desde el árbol a un editor. Se recuerda qué se arrastró: soltado en un diagrama de
+       * carpetas se añade a él (desde el explorador de VS Code, en cambio, la carpeta se vincula). Los
+       * elementos de un diagrama del proyecto no son archivos: no se arrastran.
+       */
+      async handleDrop(target: vscode.Uri | undefined, data: vscode.DataTransfer): Promise<void> {
+            const fromTree = data.get(this.dropMimeTypes[0])?.value as readonly vscode.Uri[] | undefined;
+            const listed = fromTree?.length ? undefined : await data.get('text/uri-list')?.asString();
+            const sources = fromTree?.length ? fromTree : (listed ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')).map(line => vscode.Uri.parse(line));
+            log.info(`Proyectos: soltado en ${target?.toString() ?? '(vacío)'}: ${sources.map(source => source.toString()).join(', ')}`);
+            if (!target || !sources.length) return;
+            // En un caso general (o una de sus carpetas): los diagramas se vinculan; sus carpetas y vínculos se mueven.
+            const host = this.useCaseHost(target);
+            if (host) {
+                  const entries = sources.map(entryOf).filter((entry): entry is ContentEntry => !!entry);
+                  const diagrams = sources.filter(source => !source.fragment && /\.(tad|tadiagram)$/i.test(source.path) && !isGeneralUseCase(source) && path.posix.basename(source.path) !== PROJECT_FOLDER);
+                  if (entries.length || diagrams.length) {
+                        for (const entry of entries) {
+                              if (entry.node.toString() === host.node.toString()) { await editContents(host.node, contents => moved(contents, entry, host.folders)); continue; }
+                              // De otro caso de uso: se vincula aquí y sale de allí.
+                              if (entry.diagram !== undefined) { await editContents(host.node, contents => withLink(contents, host.folders, entry.diagram!)); await editContents(entry.node, contents => without(contents, entry)); }
+                        }
+                        const skipped: string[] = [];
+                        for (const diagram of diagrams) {
+                              const link = await linkPath(host.node, diagram);
+                              if (link) await editContents(host.node, contents => withLink(contents, host.folders, link)); else skipped.push(path.posix.basename(diagram.path));
+                        }
+                        if (skipped.length) void vscode.window.showInformationMessage(`Solo se vinculan diagramas del mismo proyecto que el caso de uso: ${skipped.join(', ')}.`);
+                        this.refresh();
+                        return;
+                  }
+            }
+            const folder = isUseCasesFolder(target) ? target : isGeneralUseCase(target) ? vscode.Uri.joinPath(target, '..') : undefined;
+            if (!folder) return;
+            const added: string[] = [], already: string[] = [], linked: string[] = [];
+            let found = 0;
+            for (const source of sources) {
+                  const fromDiagram = !!source.fragment && /\.use-case\.tad$/i.test(source.path);
+                  const read = await useCasesOfItem(source).catch(error => { log.warn(`Casos de uso de ${source.toString()}: ${error}`); return []; });
+                  for (const useCase of read.length ? read : this.treeUseCases(source)) {
+                        found++;
+                        const generals = await generalUseCases(folder);
+                        if (generals.some(general => general.id === useCase.id)) { already.push(useCase.label); continue; }
+                        const same = generals.find(general => general.label.trim().toLowerCase() === useCase.label.trim().toLowerCase());
+                        if (same && fromDiagram) {
+                              // El primer botón es el de Enter: vincular con el que ya existe (no se repite el caso).
+                              const link = 'Vincular con el existente', create = 'Crear uno nuevo';
+                              const answer = await vscode.window.showWarningMessage(`Ya hay un caso de uso general "${same.label}". ¿Vincular con ese?`, {
+                                    modal: true,
+                                    detail: `El caso ${useCase.id} de ${path.posix.basename(source.path)} pasará a ser ese caso general (id ${same.id}), que será su fuente de verdad. Con "Crear uno nuevo" quedan dos casos generales distintos.`,
+                              }, link, create);
+                              if (answer === undefined) continue;
+                              if (answer === link) { await linkToGeneral(source.with({ fragment: '' }), useCase.id, same); linked.push(same.label); continue; }
+                        }
+                        if (await promoteUseCase(useCase, folder)) added.push(useCase.label);
+                  }
+            }
+            if (!added.length && !already.length && !linked.length) { if (!found) void vscode.window.showInformationMessage('En "Casos de uso" solo entran casos de uso (o un sistema con los suyos) de un diagrama de casos de uso.'); return; }
+            void vscode.window.showInformationMessage([added.length ? `Casos de uso generales: ${added.join(', ')}.` : '', linked.length ? `Vinculados con el general: ${linked.join(', ')}.` : '', already.length ? `Ya lo eran: ${already.join(', ')}.` : ''].filter(Boolean).join(' '));
+            this.refresh();
+      }
+
+      /** Los casos de uso de un elemento o parte del árbol, por lo que el árbol ya leyó de su diagrama. */
+      private treeUseCases(uri: vscode.Uri): { id: string; label: string }[] {
+            if (!uri.fragment || !/\.use-case\.tad$/i.test(uri.path)) return [];
+            const [kind, first, second] = uri.fragment.split(':');
+            const element = this.elements.get(uri.with({ fragment: '' }).toString())?.[Number(first)];
+            if (!element) return [];
+            const own = /^(?:usecase|use-case|caso)$/i.test(element.keyword) ? [{ id: element.id, label: element.label ?? element.id }] : [];
+            const parts = (kind === 'part' ? [element.parts[Number(second)]] : element.parts).map(part => part && useCaseOfLine(part.text)).filter((item): item is { id: string; label: string } => !!item);
+            return kind === 'part' ? parts : [...own, ...parts];
+      }
+
+      handleDrag(items: readonly vscode.Uri[], data: vscode.DataTransfer): void {
+            // Lo arrastrado tal cual, para soltarlo en el propio árbol (VS Code no lo añade solo): casos de uso a
+            // "Casos de uso", diagramas a un caso, y carpetas y vínculos de un caso para reordenarlos.
+            data.set(this.dropMimeTypes[0], new vscode.DataTransferItem([...items]));
+            // Los elementos de un diagrama no se arrastran, salvo casos de uso y sistemas (a un Gantt: secciones).
+            const uris = items.filter(uri => !uri.fragment || /\.use-case\.tad$/i.test(uri.path));
+            // Nada que llevar a un diagrama: que no se use lo arrastrado antes.
+            if (!uris.length) { lastDrag = undefined; return; }
+            lastDrag = { uris: new Set(uris.map(uri => uri.toString())), time: Date.now() };
+            log.info(`Proyectos: arrastrando ${uris.map(uri => uri.fsPath).join(', ')}`);
+            data.set('text/uri-list', new vscode.DataTransferItem(uris.map(uri => uri.toString()).join('\r\n')));
+      }
+
+      refresh(): void {
+            this.visibleFolders = undefined;
+            this.configsFound = undefined;
+            this.kinds.clear();
+            this.projects.clear();
+            this.changed.fire();
+      }
+
+      private refreshSoon(): void {
+            clearTimeout(this.pending);
+            this.pending = setTimeout(() => this.refresh(), 400);
+      }
+
+      private filter(): ProjectsFilter {
+            return { ...DEFAULT_FILTER, ...this.state.get<ProjectsFilter>(FILTER_KEY) };
+      }
+
+      /** Configuraciones de lectura de código del espacio de trabajo (se buscan una vez por actualización). */
+      private configList(): Promise<SourceConfig[]> {
+            this.configsFound ??= findSourceConfigs(EXCLUDE).then(found => { this.configs = found; return found; }, error => {
+                  log.warn(`No se pudieron leer los ${SOURCE_FILE}: ${error}`);
+                  this.configs = [];
+                  return [];
+            });
+            return this.configsFound;
+      }
+
+      /** Si el archivo se ve: los diagramas, el .properties y lo que lee, y los tipos del filtro. */
+      private shows(name: string, uri?: vscode.Uri): boolean {
+            if (isDiagram(name) || name === SOURCE_FILE) return true;
+            const types = this.filter().types;
+            if (types.includes('*') || types.includes(extension(name))) return true;
+            const config = uri && configOf(this.configs, uri);
+            return !!config && (config.types.includes('*') || config.types.includes(extension(name)));
+      }
+
+      /** Busca una vez los archivos visibles y guarda las carpetas que los contienen. */
+      private folders(): Promise<Set<string>> {
+            this.visibleFolders ??= (async () => {
+                  await this.configList();
+                  const types = [...new Set([...this.filter().types, ...this.configs.flatMap(config => config.types), 'properties'])];
+                  const include = types.includes('*') ? '**/*' : `**/*.{${['tad', 'tadiagram', ...types].join(',')}}`;
+                  const files = await vscode.workspace.findFiles(include, EXCLUDE, 50000);
+                  const folders = new Set<string>();
+                  for (const file of files) {
+                        if (!this.shows(path.posix.basename(file.path), file)) continue;
+                        const root = vscode.workspace.getWorkspaceFolder(file)?.uri.toString();
+                        // Lo de `.tad` hace visibles las carpetas reales sobre las que se ve.
+                        let folder = vscode.Uri.joinPath(insideTad(file) ? realOf(file) : file, '..');
+                        while (!folders.has(folder.toString()) && folder.toString() !== root && folder.path !== '/') {
+                              folders.add(folder.toString());
+                              folder = vscode.Uri.joinPath(folder, '..');
+                        }
+                  }
+                  return folders;
+            })();
+            return this.visibleFolders;
+      }
+
+      /**
+       * "Configurar lectura de código": crea el `techarchitect.properties` de la carpeta (si no lo tiene) y
+       * lo abre. Con las reglas del explorador: en una carpeta, esa carpeta; en un archivo, la suya; sin
+       * elemento (barra "…" o paleta), la carpeta del espacio de trabajo (si hay varias, se elige).
+       */
+      async configureSources(uri?: vscode.Uri): Promise<void> {
+            const roots = vscode.workspace.workspaceFolders ?? [];
+            const target = uri?.with({ fragment: '' }) ?? (roots.length === 1 ? roots[0].uri
+                  : (await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Carpeta cuyo código se lee' }))?.uri);
+            if (!target) return;
+            const stat = await vscode.workspace.fs.stat(target).then(value => value, () => undefined);
+            const folder = stat && !(stat.type & vscode.FileType.Directory) ? vscode.Uri.joinPath(target, '..') : target;
+            const file = vscode.Uri.joinPath(folder, SOURCE_FILE);
+            const exists = await vscode.workspace.fs.stat(file).then(() => true, () => false);
+            if (!exists) await vscode.workspace.fs.writeFile(file, new TextEncoder().encode(await sourceTemplate(folder)));
+            this.refresh();
+            await vscode.window.showTextDocument(file);
+      }
+
+      /** Clic derecho → "Archivos visibles…": qué más mostrar además de los diagramas. */
+      private async chooseFilter(): Promise<void> {
+            const current = this.filter();
+            const found = await vscode.window.withProgress({ location: { viewId: ProjectsView.id } }, () => countExtensions());
+            const types = [...new Set([...COMMON_TYPES.filter(type => found.has(type)), ...[...found.keys()].sort((a, b) => found.get(b)! - found.get(a)!).slice(0, 25), ...current.types.filter(type => type !== '*')])]
+                  .filter(type => type !== 'tad' && type !== 'tadiagram');
+            type Item = vscode.QuickPickItem & { value?: string };
+            const items: Item[] = [
+                  { label: '$(folder) Todas las carpetas', description: 'también las que no tienen diagramas', value: 'folders', picked: current.allFolders },
+                  { label: '$(files) Todos los archivos', value: '*', picked: current.types.includes('*') },
+                  { label: 'Tipos de archivo', kind: vscode.QuickPickItemKind.Separator },
+                  ...types.map(type => ({ label: `.${type}`, description: found.has(type) ? `${found.get(type)} archivos` : undefined, value: type, picked: current.types.includes(type) })),
+            ];
+            const picked = await vscode.window.showQuickPick(items, {
+                  canPickMany: true, title: 'Archivos visibles en Proyectos', placeHolder: 'Los diagramas (.tad) se ven siempre; elige qué más mostrar',
+            });
+            if (!picked) return;
+            const values = picked.map(item => item.value).filter((value): value is string => !!value);
+            await this.state.update(FILTER_KEY, { allFolders: values.includes('folders'), types: values.filter(value => value !== 'folders') } satisfies ProjectsFilter);
+            this.refresh();
+      }
+}
+
+let projects: { view: ProjectsView; tree: vscode.TreeView<vscode.Uri> } | undefined;
+/** Los diagramas copiados con Ctrl+C en Proyectos (Ctrl+V los pega como instancias). */
+let copiedDiagrams: vscode.Uri[] = [];
+
+/**
+ * Muestra la carpeta o archivo en "Proyectos" si esa vista está abierta en la barra lateral y lo tiene
+ * (el filtro puede ocultarlo). Devuelve si se mostró; si no, se usa el explorador de VS Code.
+ */
+export async function revealInProjects(uri: vscode.Uri, options: { focus?: boolean; show?: boolean } = {}): Promise<boolean> {
+      // Con `show`, la vista Proyectos se abre si no se veía.
+      if (options.show && projects && !projects.tree.visible) await vscode.commands.executeCommand(`${ProjectsView.id}.focus`).then(undefined, () => undefined);
+      if (!projects?.tree.visible) return false;
+      const { view, tree } = projects;
+      try {
+            // Cada carpeta de la ruta tiene que estar en el árbol (y lo mismo el elemento).
+            const chain: vscode.Uri[] = [];
+            for (let current: vscode.Uri | undefined = uri; current; current = await view.getParent(current)) chain.unshift(current);
+            let parent: vscode.Uri | undefined;
+            for (const item of chain) {
+                  const children = await view.getChildren(parent);
+                  const match = children.find(child => samePath(child) === samePath(item));
+                  if (!match) return false;
+                  parent = match;
+            }
+            if (!parent) return false;
+            await tree.reveal(parent, { select: true, focus: options.focus ?? true, expand: true });
+            return true;
+      } catch (error) {
+            log.warn(`No se pudo mostrar ${uri.fsPath} en Proyectos: ${error}`);
+            return false;
+      }
+}
+
+/** Lo seleccionado en Proyectos (para los atajos de teclado, que no reciben el elemento). */
+export function selectedInProjects(): vscode.Uri[] {
+      return [...(projects?.tree.selection ?? [])];
+}
+
+/**
+ * Un clic en Proyectos abre el archivo y deja el foco en el panel (como el explorador de VS Code): así Supr,
+ * F2 o las flechas siguen actuando sobre lo seleccionado.
+ */
+const OPEN_KEEPING_FOCUS: vscode.TextDocumentShowOptions = { preserveFocus: true };
+
+let lastDrag: { uris: Set<string>; time: number } | undefined;
+
+/** Ruta comparable (VS Code puede dar la misma con otra codificación o mayúsculas de unidad). */
+function samePath(uri: vscode.Uri): string {
+      return uri.scheme === 'file' ? uri.fsPath.toLowerCase() + (uri.fragment ? `#${uri.fragment}` : '') : uri.toString();
+}
+
+/** Lo último arrastrado desde Proyectos (en el último minuto): VS Code no pasa esas rutas al webview. */
+export function recentProjectsDrag(): vscode.Uri[] {
+      if (!lastDrag || Date.now() - lastDrag.time > 60_000) return [];
+      return [...lastDrag.uris].map(uri => vscode.Uri.parse(uri));
+}
+
+/**
+ * Lo arrastrado ya se usó (se soltó en un diagrama): se olvida, para que abrir después ese mismo archivo
+ * (un clic en Proyectos o en el explorador) no se tome como otro arrastre y se cierre su pestaña.
+ */
+export function consumeProjectsDrag(): void {
+      lastDrag = undefined;
+}
+
+/** Si lo soltado viene de arrastrar desde Proyectos (por defecto, en los últimos dos minutos). */
+export function draggedFromProjects(uris: readonly vscode.Uri[], maxAge = 120_000): boolean {
+      if (!lastDrag || Date.now() - lastDrag.time > maxAge || !uris.length) return false;
+      const dragged = new Set([...lastDrag.uris].map(uri => samePath(vscode.Uri.parse(uri))));
+      return uris.every(uri => dragged.has(samePath(uri)));
+}
+
+interface ProjectsFilter {
+      /** Extensiones (sin punto) que se ven además de los diagramas; '*' son todas. */
+      types: string[];
+      /** Ver también las carpetas sin archivos visibles. */
+      allFolders: boolean;
+}
+
+const FILTER_KEY = 'techArchitect.projects.filter';
+const DEFAULT_FILTER: ProjectsFilter = { types: [], allFolders: false };
+const SKIPPED_FOLDERS = new Set(['node_modules', '.git', '.angular', '.gradle', '.idea', '.next', '.nuxt', '.venv', '__pycache__', 'dist', 'out', 'target', 'build', 'bin', 'obj', 'coverage']);
+const EXCLUDE = `**/{${[...SKIPPED_FOLDERS].join(',')}}/**`;
+const COMMON_TYPES = ['java', 'kt', 'ts', 'js', 'py', 'cs', 'go', 'php', 'sql', 'json', 'yml', 'yaml', 'xml', 'properties', 'md', 'html', 'css'];
+
+function isDiagram(name: string): boolean {
+      return /\.(tad|tadiagram)$/i.test(name);
+}
+
+/** contextValue de un diagrama: vincular .sql en los ER y carpeta en los de carpetas (ver package.json). */
+function diagramContext(name: string): string {
+      return /\.er-?(mysql|postgresql|sqlserver)\.tad$/i.test(name) ? 'diagram sql' : /\.folder\.tad$/i.test(name) ? 'diagram folder-diagram' : /\.class\.tad$/i.test(name) ? 'diagram class-diagram' : 'diagram';
+}
+
+function extension(name: string): string {
+      return path.posix.extname(name).slice(1).toLowerCase();
+}
+
+/** Figura del ícono de un elemento (ver media/tree): la de su palabra clave, o `other`. */
+function figure(keyword: string): string {
+      const key = keyword.replace(/^abstract\s+/, '').replace(/business$/, '');
+      if (key === 'record') return 'class';
+      if (key === 'table') return 'database';
+      return ['actor', 'usecase', 'system', 'class', 'interface', 'enum', 'component', 'database', 'package', 'folder', 'boundary', 'control', 'entity'].includes(key) ? key : 'other';
+}
+
+/** Extensiones del espacio de trabajo y cuántos archivos tiene cada una. */
+async function countExtensions(): Promise<Map<string, number>> {
+      const counts = new Map<string, number>();
+      for (const file of await vscode.workspace.findFiles('**/*', EXCLUDE, 20000)) {
+            const type = extension(file.path);
+            if (type) counts.set(type, (counts.get(type) ?? 0) + 1);
+      }
+      return counts;
+}

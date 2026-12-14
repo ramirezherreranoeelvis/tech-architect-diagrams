@@ -1,16 +1,18 @@
 {
-  "name": "tech-architect-diagrams",
+  "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Abre los archivos .tad y .tadiagram como diagramas con el lienzo de TechArchitect.",
-  "version": "0.0.66",
-  "publisher": "tech-architect",
+  "version": "0.0.73",
+  "author": "GatomontesRoselll",
+  "publisher": "GatomontesRoselll",
+  "icon": "media/icon.png",
   "private": true,
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ramirezherreranoeelvis/generator-diagrams.git",
-    "directory": "vscode-extension"
+    "url": "https://github.com/ramirezherreranoeelvis/tech-architect-diagrams"
   },
+  "homepage": "https://www.techarchitectdiagrams.com/docs/extension",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -800,24 +802,24 @@
         },
         {
           "submenu": "techArchitect.menu.newDiagram",
-          "group": "1_new@1",
+          "group": "1_new@2",
           "when": "view == techArchitect.projects"
         },
         {
           "submenu": "techArchitect.menu.project",
-          "group": "1_new@2",
+          "group": "1_new@1",
           "when": "view == techArchitect.projects"
         }
       ],
       "view/item/context": [
         {
           "submenu": "techArchitect.menu.newDiagram",
-          "group": "1_new@1",
+          "group": "1_new@2",
           "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-link|uc-node|uc-derived|uc-relation|use-cases)$/)"
         },
         {
           "submenu": "techArchitect.menu.project",
-          "group": "1_new@2",
+          "group": "1_new@1",
           "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)|use-case-general/)"
         },
         {

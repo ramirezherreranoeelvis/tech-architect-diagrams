@@ -7,3 +7,5 @@ tsconfig.json
 **/*.ts
 media/webview/prerendered-routes.json
 .gitignore
+media/icon.svg
+DEVELOPMENT.md
