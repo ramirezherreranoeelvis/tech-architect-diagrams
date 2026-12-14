@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { diagramRole, instancesOf, makeSource, onDidChangeInstances, pasteInstances, sourceOf } from './diagram-instances';
 import { type ContentEntry, ownedIn, ownsLink, editContents, entryOf, entryUri, isFolderItem, itemsAt, linkPath, moved, readContents, registerUseCaseContents, renamedFolder, withFolder, withLink, without } from './use-case-contents';
-import { USE_CASES_FOLDER, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isUseCasesFolder, promoteUseCase, useCasesFolder, useCasesOfItem } from './use-cases';
+import { GENERAL_KINDS, generalFolderKind, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isUseCasesFolder, promoteUseCase, useCasesFolder, useCasesOfItem, type UseCase } from './use-cases';
 import { diagramsWith, linkToGeneral, useCaseIdsInDiagrams } from './use-case-links';
 import * as path from 'path';
 import { log } from './diagram-editor';
@@ -251,9 +251,10 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   const element = this.elements.get(node.toString())?.[0];
                   const item = new vscode.TreeItem(element?.label ?? element?.id ?? path.posix.basename(node.path), vscode.TreeItemCollapsibleState.Collapsed);
                   item.id = uri.toString();
-                  item.description = 'caso de uso · fuente de verdad';
-                  item.tooltip = 'El caso de uso general: lo que cambies aquí llega a todos los diagramas que lo tienen.';
-                  item.iconPath = this.icon('node-usecase');
+                  const general = generalFolderKind(node.with({ path: path.posix.dirname(node.path) }));
+                  item.description = `${general?.one ?? 'caso de uso'} · fuente de verdad`;
+                  item.tooltip = 'El elemento general: lo que cambies aquí llega a todos los diagramas que lo tienen.';
+                  item.iconPath = this.icon(general?.icon ?? 'node-usecase');
                   item.contextValue = 'uc-node';
                   item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [node, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
                   return item;
@@ -335,12 +336,13 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             if (entry) return this.useCaseEntryItem(uri, entry);
             if (uri.fragment) return this.elementItem(uri);
             // "Casos de uso" del proyecto: una abstracción (no se borra); dentro, los casos de uso generales.
-            if (isUseCasesFolder(uri)) {
-                  const item = new vscode.TreeItem('Casos de uso', vscode.TreeItemCollapsibleState.Collapsed);
+            const general = generalFolderKind(uri);
+            if (general) {
+                  const item = new vscode.TreeItem(general.title, vscode.TreeItemCollapsibleState.Collapsed);
                   item.id = `use-cases:${uri.toString()}`;
                   item.description = 'del proyecto';
-                  item.tooltip = 'Casos de uso generales del proyecto: arrastra aquí un caso de uso (o un sistema) de un diagrama para que sea general, y de aquí a los diagramas.';
-                  item.iconPath = this.icon('node-usecase');
+                  item.tooltip = `${general.title} del proyecto: los de los diagramas de casos de uso llegan aquí al guardar (o arrastrándolos), y de aquí se arrastran a los diagramas.`;
+                  item.iconPath = this.icon(general.icon);
                   item.contextValue = 'use-cases';
                   return item;
             }
@@ -377,7 +379,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                               if (element) { item.label = element.label ?? element.id; item.description = element.id; }
                               item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
                               if (!this.useCaseFolderMode.has(uri.toString())) {
-                                    item.iconPath = this.icon('node-usecase');
+                                    item.iconPath = this.icon(generalFolderKind(uri.with({ path: path.posix.dirname(uri.path) }))?.icon ?? 'node-usecase');
                                     if (this.useCaseUnused.has(uri.toString())) item.collapsibleState = vscode.TreeItemCollapsibleState.None;
                                     item.tooltip = `${item.tooltip}\nAl desplegarlo: los diagramas donde está y sus relaciones.`;
                               } else item.iconPath = new vscode.ThemeIcon('folder');
@@ -488,11 +490,11 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   for (const [name, type] of entries) {
                         const uri = vscode.Uri.joinPath(mirror, name);
                         const folder = (type & vscode.FileType.Directory) !== 0;
-                        if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || name === USE_CASES_FOLDER || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
+                        if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || GENERAL_KINDS.some(item => item.folder === name) || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
                         listed.push({ uri, name, folder });
                   }
                   // En la carpeta del proyecto, siempre su "Casos de uso" (aunque aún no tenga ninguno).
-                  if (atTop) listed.push({ uri: useCasesFolder(project), name: USE_CASES_FOLDER, folder: true });
+                  if (atTop) for (const { kind, folder } of GENERAL_KINDS) listed.push({ uri: useCasesFolder(project, kind), name: folder, folder: true });
             }
             let usedIds: Set<string> | undefined;
             for (const child of listed) {
@@ -595,7 +597,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   const read = await useCasesOfItem(source).catch(error => { log.warn(`Casos de uso de ${source.toString()}: ${error}`); return []; });
                   for (const useCase of read.length ? read : this.treeUseCases(source)) {
                         found++;
-                        const generals = await generalUseCases(folder);
+                        const generals = await generalUseCases(folder, useCase.kind ?? 'usecase');
                         if (generals.some(general => general.id === useCase.id)) { already.push(useCase.label); continue; }
                         const same = generals.find(general => general.label.trim().toLowerCase() === useCase.label.trim().toLowerCase());
                         if (same && fromDiagram) {
@@ -617,13 +619,13 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
       }
 
       /** Los casos de uso de un elemento o parte del árbol, por lo que el árbol ya leyó de su diagrama. */
-      private treeUseCases(uri: vscode.Uri): { id: string; label: string }[] {
+      private treeUseCases(uri: vscode.Uri): UseCase[] {
             if (!uri.fragment || !/\.use-case\.tad$/i.test(uri.path)) return [];
             const [kind, first, second] = uri.fragment.split(':');
             const element = this.elements.get(uri.with({ fragment: '' }).toString())?.[Number(first)];
             if (!element) return [];
-            const own = /^(?:usecase|use-case|caso)$/i.test(element.keyword) ? [{ id: element.id, label: element.label ?? element.id }] : [];
-            const parts = (kind === 'part' ? [element.parts[Number(second)]] : element.parts).map(part => part && useCaseOfLine(part.text)).filter((item): item is { id: string; label: string } => !!item);
+            const own = /^(?:usecase|use-case|caso|usecaseBusiness|actor|actorBusiness)$/i.test(element.keyword) ? [useCaseOfLine(`${element.keyword} ${element.id}`)!].map(item => ({ ...item, label: element.label ?? element.id })) : [];
+            const parts = (kind === 'part' ? [element.parts[Number(second)]] : element.parts).map(part => part && useCaseOfLine(part.text)).filter((item): item is UseCase => !!item);
             return kind === 'part' ? parts : [...own, ...parts];
       }
 
@@ -821,7 +823,7 @@ interface ProjectsFilter {
 }
 
 const FILTER_KEY = 'techArchitect.projects.filter';
-const DEFAULT_FILTER: ProjectsFilter = { types: [], allFolders: false };
+const DEFAULT_FILTER: ProjectsFilter = { types: ['*'], allFolders: true };
 const SKIPPED_FOLDERS = new Set(['node_modules', '.git', '.angular', '.gradle', '.idea', '.next', '.nuxt', '.venv', '__pycache__', 'dist', 'out', 'target', 'build', 'bin', 'obj', 'coverage']);
 const EXCLUDE = `**/{${[...SKIPPED_FOLDERS].join(',')}}/**`;
 const COMMON_TYPES = ['java', 'kt', 'ts', 'js', 'py', 'cs', 'go', 'php', 'sql', 'json', 'yml', 'yaml', 'xml', 'properties', 'md', 'html', 'css'];

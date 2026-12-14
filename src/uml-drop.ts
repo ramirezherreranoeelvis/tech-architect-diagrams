@@ -17,10 +17,14 @@ import { diagramElements, isNodeFile, readCode } from './tad-project';
  *
  * Un nodo suelto del proyecto (`<Nombre>.uml.tad`, ver tad-project.ts) entra con su código tal cual si es del
  * mismo diagrama (una clase con sus atributos y métodos en un diagrama de clases, un actor en uno de casos de
- * uso); si no, por su nombre, como un archivo. En casos de uso solo entran nodos.
+ * uso); si no, por su nombre, como un archivo. En casos de uso entran nodos y archivos de código; una clase entra
+ * como objeto suyo (`object pedido: Pedido`), nunca como actor.
  *
  * Las carpetas no entran (solo en los diagramas de carpetas); lo que ya está no se repite.
  */
+/** Archivos de código que entran en un diagrama de casos de uso (como objeto de su clase). */
+const CODE_FILE = /\.(java|kt|cs|ts|js|py|php|rs|go)$/i;
+
 export const UML_DROP_TYPES = ['class', 'component', 'sequence', 'communication', 'object', 'use-case'] as const;
 export type UmlDropType = typeof UML_DROP_TYPES[number];
 
@@ -60,7 +64,8 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
                   added.push(file);
                   continue;
             }
-            if (type === 'use-case' && !element) { ignored.push(file); continue; }
+            // Casos de uso: nodos y archivos de código (una clase entra como objeto de esa clase); lo demás no entra.
+            if (type === 'use-case' && !element && !CODE_FILE.test(file)) { ignored.push(file); continue; }
             const name = element ? element.label ?? element.id : file.replace(/\.[^.]+$/, '') || file;
             const text = lines.join('\n');
             const className = identifier(name, true);
@@ -77,7 +82,8 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
             const declaration = java ? [`${java.kind === 'abstract' ? 'abstract class' : java.kind} ${unique(java.name, ids)} {`, ...java.members.map(member => `  ${member}`), '}']
                   : type === 'class' ? [`class ${unique(className, ids)} {`, '}']
                   : type === 'component' ? [`component ${uniqueLower} as ${quote(name, "'")}`]
-                  : type === 'use-case' ? [`actor ${uniqueLower} as ${quote(name, "'")}`]
+                  // Casos de uso: una clase entra como objeto suyo (no como actor: así no cambia su tipo en los demás diagramas).
+                  : type === 'use-case' ? [`object ${uniqueLower}: ${className}`]
                   : type === 'object' ? [`object ${uniqueLower}: ${className}`]
                   : typed ? [typed]
                   // Secuencia: sigue siendo una clase, dibujada con la figura de objeto (se cambia en Figura, solo en este diagrama).
@@ -112,7 +118,7 @@ async function readJava(item: vscode.Uri) {
 function exists(code: string, type: UmlDropType, className: string, id: string, name: string): boolean {
       const label = name.toLowerCase();
       const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const keyword = type === 'class' ? '(?:abstract\\s+)?(?:class|interface|enum|record)' : type === 'component' ? 'component' : type === 'use-case' ? '(?:actor|usecase)'
+      const keyword = type === 'class' ? '(?:abstract\\s+)?(?:class|interface|enum|record)' : type === 'component' ? 'component' : type === 'use-case' ? '(?:actor|usecase|object)'
             : '(?:actor|object|participant|boundary|control|entity|database|class|classifier|component|actorBusiness|entityBusiness|boundaryBusiness|controlBusiness|workerBusiness)';
       const byId = new RegExp(`^\\s*${keyword}\\s+(?:${className}|${id})\\b`, 'im');
       const byLabel = new RegExp(`^\\s*${keyword}\\s+\\w+(?:\\s*:\\s*\\w+)?\\s+as\\s+['"]${escapedLabel}['"]`, 'im');

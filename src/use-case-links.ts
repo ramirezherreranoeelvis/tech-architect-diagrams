@@ -3,7 +3,7 @@ import { editContents, linkPath, ownedFolder, relinked } from './use-case-conten
 import { editStyles, rewrite } from './class-file-sync';
 import { log, parseObject } from './diagram-editor';
 import { useCaseDiagramName } from './gantt-drop';
-import { generalUseCase, generalUseCaseId, generalUseCases, promoteUseCase, removeUseCaseFromCode, renameUseCaseId, setUseCaseLabel, useCaseOfLine } from './use-cases';
+import { GENERAL_KINDS, generalUseCase, generalUseCaseId, generalUseCases, promoteUseCase, removeUseCaseFromCode, renameUseCaseId, setUseCaseLabel, useCaseOfLine } from './use-cases';
 import * as path from 'node:path';
 
 /**
@@ -178,6 +178,8 @@ async function askRemove(target: LinkTarget, ids: ReadonlySet<string>, names: Re
  */
 export async function useCaseFileDeleted(uri: vscode.Uri, cases: ReadonlyMap<string, string>): Promise<void> {
       const general = generalUseCaseId(uri);
+      // Su nodo se borró a propósito: que guardar un diagrama no lo vuelva a crear (en esta sesión).
+      if (general) declined.add(general);
       if (general) { await askRemove({}, new Set([general]), cases, uri); return; }
       const diagram = useCaseDiagramName(uri);
       if (!diagram) return;
@@ -185,10 +187,18 @@ export async function useCaseFileDeleted(uri: vscode.Uri, cases: ReadonlyMap<str
       if (ids.size) await askRemove({ diagram }, ids, cases, uri);
 }
 
+/** Ids que no se suben a general al guardar: su nodo se borró, o se cerró la pregunta de vincular. */
+const declined = new Set<string>();
+
 export function registerUseCaseLinks(): vscode.Disposable {
       const known = new Map<string, Map<string, string>>();
       const timers = new Map<string, ReturnType<typeof setTimeout>>();
       const watched = (uri: vscode.Uri) => !!useCaseDiagramName(uri) || !!generalUseCaseId(uri);
+      /** La clase (caso de uso, de negocio, actor…) de cada id del diagrama. */
+      const kindsIn = (document: vscode.TextDocument) => {
+            const code = parseObject(document.getText())?.['code'];
+            return new Map(typeof code === 'string' ? code.split(/\r?\n/).map(useCaseOfLine).filter(item => !!item).map(item => [item!.id, item!.kind] as const) : []);
+      };
       const casesIn = (document: vscode.TextDocument) => {
             const code = parseObject(document.getText())?.['code'];
             return typeof code === 'string' ? useCasesOf(code) : undefined;
@@ -208,12 +218,15 @@ export function registerUseCaseLinks(): vscode.Disposable {
             const before = saved.get(key), after = casesIn(document);
             if (!after) return;
             saved.set(key, after);
-            if (!before) return;
+            // Todos los que aún no tienen nodo general, no solo los nuevos: un caso que ya estaba en el diagrama
+            // (p. ej. de una versión que no conocía su tipo) también pasa a su carpeta.
             for (const [id, label] of after) {
-                  if (before.has(id) || await generalUseCase(id, document.uri)) continue;
-                  // El id cambió en el código con el mismo nombre: no es un caso nuevo.
-                  if ([...before].some(([other, name]) => name === label && !after.has(other))) continue;
-                  const generals = await generalUseCases(document.uri);
+                  if (declined.has(id) || await generalUseCase(id, document.uri)) continue;
+                  // El id de un caso general cambió en el código (mismo nombre): es ese caso, no uno nuevo.
+                  const renamedFrom = before ? [...before].find(([other, name]) => name === label && !after.has(other)) : undefined;
+                  if (renamedFrom && await generalUseCase(renamedFrom[0], document.uri)) continue;
+                  const kind = kindsIn(document).get(id) ?? 'usecase';
+                  const generals = await generalUseCases(document.uri, kind);
                   const same = generals.find(general => general.label.trim().toLowerCase() === label.trim().toLowerCase());
                   if (same) {
                         const link = 'Vincular con el existente', create = 'Crear uno nuevo';
@@ -221,11 +234,11 @@ export function registerUseCaseLinks(): vscode.Disposable {
                               modal: true,
                               detail: `El caso ${id} que creaste en ${path.posix.basename(document.uri.path)} pasará a ser ese caso general (id ${same.id}). Con "Crear uno nuevo" quedan dos casos generales distintos.`,
                         }, link, create);
-                        if (answer === undefined) continue;
+                        if (answer === undefined) { declined.add(id); continue; }
                         if (answer === link) { await linkToGeneral(document.uri, id, same); continue; }
                   }
-                  const node = await promoteUseCase({ id, label }, document.uri);
-                  if (node) log.info(`Casos de uso: ${label} (${id}) pasa a "Casos de uso" del proyecto`);
+                  const node = await promoteUseCase({ id, label, kind }, document.uri);
+                  if (node) log.info(`Casos de uso: ${label} (${id}) pasa a "${GENERAL_KINDS.find(item => item.kind === kind)?.title}" del proyecto`);
             }
       };
       vscode.workspace.textDocuments.forEach(remember);

@@ -251,7 +251,7 @@ export function diagramElements(code: string): DiagramElement[] {
             // Fuera de un cuerpo, `#` y `'` también son comentarios (dentro, `#` es visibilidad protegida).
             if (line.startsWith('#') || line.startsWith("'")) return;
             if (line.startsWith('@') || /(?:--|->|\.\.|<-|==)/.test(line.split(/\s+as\s+/)[0])) return;
-            const match = /^((?:abstract\s+)?[a-z][a-z-]*)\s+([A-Za-z_$][\w$]*)\b(.*)$/.exec(line);
+            const match = /^((?:abstract\s+)?[a-z][A-Za-z-]*)\s+([A-Za-z_$][\w$]*)\b(.*)$/.exec(line);
             if (!match) return;
             const label = /\bas\s+['"]([^'"]+)['"]/.exec(match[3])?.[1];
             const type = /^\s*:\s*([A-Za-z_$][\w$]*)/.exec(match[3])?.[1];

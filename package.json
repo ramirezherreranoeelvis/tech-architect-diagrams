@@ -1,8 +1,8 @@
 {
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
-  "description": "Abre los archivos .tad y .tadiagram como diagramas con el lienzo de TechArchitect.",
-  "version": "0.0.73",
+  "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
+  "version": "0.0.77",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -20,6 +20,24 @@
     "Visualization",
     "Other"
   ],
+  "keywords": [
+    "diagram",
+    "diagrams",
+    "uml",
+    "architecture",
+    "class diagram",
+    "use case",
+    "sequence diagram",
+    "entity relationship",
+    "er diagram",
+    "sql",
+    "gantt",
+    "bpmn",
+    "diagrama",
+    "arquitectura",
+    "casos de uso"
+  ],
+  "preview": true,
   "main": "./out/extension.js",
   "activationEvents": [],
   "contributes": {
@@ -809,6 +827,11 @@
           "submenu": "techArchitect.menu.project",
           "group": "1_new@1",
           "when": "view == techArchitect.projects"
+        },
+        {
+          "command": "techArchitect.projects.filter",
+          "when": "view == techArchitect.projects",
+          "group": "2_view@1"
         }
       ],
       "view/item/context": [

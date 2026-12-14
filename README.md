@@ -22,13 +22,12 @@ Abre cualquier archivo `.tad` y lo verás como diagrama, con el mismo lienzo del
 
 Requiere **VS Code 1.90** o más reciente.
 
-1. Abre **Extensiones** (Ctrl+Shift+X) → **…** → **Instalar desde VSIX…**.
-2. Elige `TechArchitectDiagram-<versión>.vsix`.
-3. Ejecuta **Developer: Reload Window** (Ctrl+Shift+P). → Aparece el icono de **TechArchitect** en la barra de la izquierda.
+1. Abre **Extensiones** (Ctrl+Shift+X) y busca **TechArchitect Diagrams**.
+2. Pulsa **Instalar**. → Aparece el icono de **TechArchitect** en la barra de la izquierda.
 
-Para actualizar, instala el `.vsix` nuevo igual y **recarga la ventana**: tus diagramas no se tocan.
+Las actualizaciones llegan solas desde el Marketplace; tus diagramas no se tocan.
 
-O desde una terminal: `code --install-extension TechArchitectDiagram-<versión>.vsix`
+**Desde un archivo `.vsix`** (sin Marketplace): **Extensiones** → **…** → **Instalar desde VSIX…**, elige `TechArchitectDiagram-<versión>.vsix` y ejecuta **Developer: Reload Window** (Ctrl+Shift+P). Para actualizar, instala el `.vsix` nuevo igual. O desde una terminal: `code --install-extension TechArchitectDiagram-<versión>.vsix`
 
 ## Tu primer diagrama
 
