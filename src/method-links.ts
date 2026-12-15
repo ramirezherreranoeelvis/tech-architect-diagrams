@@ -3,6 +3,7 @@ import { readJavaMethods, type JavaMethodInfo } from './java-members';
 import { log, parseObject, replaceDocument } from './diagram-editor';
 import { classNames, findClassFile } from './member-sync';
 import { diagramElements } from './tad-project';
+import { codeScope } from './code-files';
 
 /**
  * Mensajes vinculados a un método (`a -> b: total(x) @method`, en secuencia y comunicación): el origen es el código.
@@ -166,7 +167,9 @@ export function registerMethodLinkSync(): vscode.Disposable {
             if (renames.size) log.info(`${read.type.name}: renombrado ${[...renames].map(([from, to]) => `${from} → ${to}`).join(', ')}`);
             const folder = vscode.workspace.getWorkspaceFolder(document.uri);
             const pattern = folder ? new vscode.RelativePattern(folder, '**/*.{tad,tadiagram}') : '**/*.{tad,tadiagram}';
-            const files = await vscode.workspace.findFiles(pattern, '**/{node_modules,target,build,out,dist,.git}/**', 2000);
+            // Solo los diagramas del proyecto del archivo (otro proyecto abierto puede tener una clase con el mismo nombre).
+            const inScope = await codeScope(document.uri);
+            const files = (await vscode.workspace.findFiles(pattern, '**/{node_modules,target,build,out,dist,.git}/**', 2000)).filter(inScope);
             for (const uri of files) {
                   const name = uri.path.toLowerCase();
                   if (!/\.(?:sequence|communication)\.tad$/.test(name) && !name.endsWith('.tadiagram')) continue;

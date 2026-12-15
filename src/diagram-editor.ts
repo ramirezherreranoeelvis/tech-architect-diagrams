@@ -18,6 +18,7 @@ import { planRefresh } from './code-refresh';
 import { extensionsOf, languageOfFile, linkTypes, type CodeType } from './code-types';
 import { findCodeTypes } from './code-files';
 import { syncDiagramWithCode } from './method-links';
+import { sequenceFromClass } from './sequence-from-method';
 import { consumeProjectsDrag, draggedFromProjects, recentProjectsDrag, revealInProjects } from './projects-view';
 import { definesTables, readLinkedSource, readText, sourceEntries, sourcePath, writeLinkedFile, type LinkedSource } from './sql-source';
 
@@ -981,9 +982,10 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
       }
 
       /** Lenguajes aceptados por el diagrama (`"languages"`); Java si no tiene. */
+      /** Los lenguajes en que se busca el código de una clase: los del diagrama o, si no los tiene (secuencia, comunicación…), todos. */
       private classLanguages(session: Session): string[] {
             const json = parseObject(session.document.getText()) ?? {};
-            return languagesOf(json).length ? languagesOf(json) : ['java'];
+            return languagesOf(json).length ? languagesOf(json) : CLASS_LANGUAGES.map(language => language.id);
       }
 
       /** Sincronización → "Eliminar clase": su archivo a la papelera, tras confirmar (avisando si otros archivos la usan). */
@@ -1069,6 +1071,16 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   return;
             }
             const element = slotsAsAttributes(found.element);
+            if (info.action === 'sequenceFromMethod') {
+                  // "Crear diagrama desde un método": el panel con quién lo llama y la vista previa (ver sequence-from-method.ts);
+                  // desde un diagrama de comunicación propone comunicación.
+                  const method = (data as { method?: unknown }).method;
+                  const languages = diagramType(session.document) === 'class' ? languagesOf(json) : [];
+                  await sequenceFromClass({ names: classNames(element), method: typeof method === 'string' ? method : undefined, near: session.document.uri,
+                        languages: languages.length ? languages : undefined, folder: vscode.Uri.joinPath(session.document.uri, '..'),
+                        diagram: diagramType(session.document) === 'communication' ? 'communication' : 'sequence' }, openDiagramAt);
+                  return;
+            }
             if (info.action === 'createClass') { await this.createClassFile(session, element, found.folders); return; }
             if (info.action === 'deleteClass') { await this.deleteClassFile(session, element); return; }
             if (!(info.action in SYNC_ACTIONS) && info.action !== 'restoreMembers' && info.action !== 'syncInheritance') return;

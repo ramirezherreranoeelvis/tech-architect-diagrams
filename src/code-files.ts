@@ -1,6 +1,18 @@
 import * as vscode from 'vscode';
 import { classFileIndex } from './member-sync';
 import { languageOfFile, readCodeTypes, type CodeType } from './code-types';
+import { projectOf } from './tad-project';
+
+/**
+ * Dónde se busca el código de un diagrama o archivo: su proyecto (la carpeta con el `.tad`) o, fuera de uno, su carpeta
+ * del espacio de trabajo. Así un diagrama del proyecto JavaScript nunca toma el `Pedido.java` de otro proyecto abierto.
+ */
+export async function codeScope(near: vscode.Uri): Promise<(uri: vscode.Uri) => boolean> {
+      const root = (await projectOf(near).catch(() => undefined))?.root ?? vscode.workspace.getWorkspaceFolder(near)?.uri;
+      if (!root) return () => true;
+      const prefix = `${root.path.replace(/\/+$/, '').toLowerCase()}/`;
+      return uri => uri.path.toLowerCase().startsWith(prefix);
+}
 
 /**
  * Los tipos del código del proyecto, en todos los lenguajes (ver code-types.ts). En Java cada clase tiene su archivo
@@ -36,7 +48,8 @@ export async function findCodeTypes(names: readonly string[], near: vscode.Uri, 
       const wanted = new Set(names.filter(name => /^[A-Za-z_$][\w$]*$/.test(name)));
       if (!wanted.size) return found;
       const index = await classFileIndex().catch(() => new Map<string, vscode.Uri[]>());
-      const accepted = (uri: vscode.Uri) => { const language = languageOfFile(uri.path); return !!language && (!languages?.length || languages.includes(language)); };
+      const inScope = await codeScope(near);
+      const accepted = (uri: vscode.Uri) => { const language = languageOfFile(uri.path); return !!language && (!languages?.length || languages.includes(language)) && inScope(uri); };
       const closeness = (uri: vscode.Uri) => {
             const a = near.path.toLowerCase().split('/'), b = uri.path.toLowerCase().split('/');
             let same = 0;
@@ -56,8 +69,7 @@ export async function findCodeTypes(names: readonly string[], near: vscode.Uri, 
       // 2. Dentro de los archivos del proyecto (varias clases por archivo): solo se leen los que mencionan el nombre.
       const missing = [...wanted].filter(name => !found.has(name));
       if (!missing.length) return found;
-      const folder = vscode.workspace.getWorkspaceFolder(near)?.uri.path.toLowerCase();
-      const candidates = byCloseness([...index.values()].flat().filter(uri => accepted(uri) && (!folder || uri.path.toLowerCase().startsWith(folder)))).slice(0, 3000);
+      const candidates = byCloseness([...index.values()].flat().filter(accepted)).slice(0, 3000);
       const declares = new RegExp(`\\b(?:class|interface|enum|record|struct|trait|object|type|const)\\s+(?:${missing.join('|')})\\b`);
       for (const uri of candidates) {
             if (!missing.some(name => !found.has(name))) break;

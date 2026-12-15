@@ -2,7 +2,7 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.85",
+  "version": "0.0.91",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -440,9 +440,21 @@
         "command": "techArchitect.diagram.openSource",
         "title": "Abrir la fuente de verdad",
         "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.code.sequenceFromMethod",
+        "title": "Crear diagrama de secuencia o comunicación desde este método",
+        "category": "TechArchitect"
       }
     ],
     "menus": {
+      "editor/context": [
+        {
+          "command": "techArchitect.code.sequenceFromMethod",
+          "when": "resourceExtname =~ /^\\.(java|kt|kts|cs|ts|tsx|mts|js|jsx|mjs|php|rs|go)$/ && !activeCustomEditorId",
+          "group": "techArchitect@1"
+        }
+      ],
       "editor/title": [
         {
           "command": "techArchitect.diagram.selectTheme",

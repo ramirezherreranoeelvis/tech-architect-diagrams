@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { CLASS_LANGUAGES, javaLike, member, typeIn, type ClassLanguage, type Member } from './class-languages';
 import type { DiagramElement } from './tad-project';
 import { readJavaType } from './java-members';
-import { findCodeTypes } from './code-files';
+import { codeScope, findCodeTypes } from './code-files';
 import { languageOfFile } from './code-types';
 
 /**
@@ -106,7 +106,9 @@ export async function findClassFile(names: string[], near: vscode.Uri, languages
       if (!files.length) return undefined;
       // Del índice de archivos de código (por nombre de archivo): al instante, sin recorrer el proyecto cada vez.
       const index = await classFileIndex();
-      const found = files.flatMap(file => (index.get(file.toLowerCase()) ?? []).filter(uri => path.posix.basename(uri.path) === file))
+      // Solo los del proyecto del diagrama (ver codeScope).
+      const inScope = await codeScope(near);
+      const found = files.flatMap(file => (index.get(file.toLowerCase()) ?? []).filter(uri => path.posix.basename(uri.path) === file && inScope(uri)))
             .map(uri => ({ uri, language: accepted.find(language => names.some(name => language.file(name) === path.posix.basename(uri.path))) }))
             .filter((item): item is { uri: vscode.Uri; language: ClassLanguage } => !!item.language);
       if (!found.length) {

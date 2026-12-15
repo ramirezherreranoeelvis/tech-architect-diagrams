@@ -13,6 +13,8 @@ import { registerClassFileIndex } from './member-sync';
 import { registerTypeSync } from './type-links';
 import { registerClassFileSync } from './class-file-sync';
 import { registerUseCaseLinks } from './use-case-links';
+import { registerSequenceFromMethod } from './sequence-from-method';
+import { openDiagramAt } from './diagram-editor';
 
 export function activate(context: vscode.ExtensionContext): void {
       context.subscriptions.push(
@@ -26,6 +28,8 @@ export function activate(context: vscode.ExtensionContext): void {
             registerTypeSync(),
             registerClassFileSync(),
             registerUseCaseLinks(),
+            // Clic derecho en un método del código → "Crear secuencia desde este método".
+            registerSequenceFromMethod(openDiagramAt),
             registerDiagramInstances(),
             // Menú contextual de Proyectos: lo mismo que en el explorador de VS Code.
             vscode.commands.registerCommand('techArchitect.projects.revealInExplorer', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('revealInExplorer', uri)),
