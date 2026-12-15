@@ -223,7 +223,8 @@ export async function fillExpandedFolders(before: string, after: string, base: v
                   parts.push(children[0].child);
             }
             const filled = await folderLines(folder, parts.join('/'), ids, leaf.id);
-            if (filled.length < 2) continue;
+            // Vacía y sin nada que unir: se queda como estaba. Compactada (`test/java`, con `java` vacía) sí cambia su nombre.
+            if (filled.length < 2 && parts.length === 1) continue;
             lines.splice(leaf.line, 1, ...filled.map(line => leaf.indent + line));
       }
       return lines.join(eol);

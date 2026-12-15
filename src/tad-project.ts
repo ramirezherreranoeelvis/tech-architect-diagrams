@@ -242,7 +242,8 @@ export function diagramElements(code: string): DiagramElement[] {
             if (open && depth > 0) {
                   if (line.startsWith('}')) { depth--; if (!depth) open = undefined; return; }
                   if (line.endsWith('{')) depth++;
-                  if (depth === 1) {
+                  // `stereotype: 'struct'` no es un miembro.
+                  if (depth === 1 && !/^stereotype\s*:/i.test(line)) {
                         const text = line.replace(/[;,]$/, '');
                         open.parts.push({ text, line: index, kind: text.includes('(') ? 'method' : /^[A-Z][A-Z0-9_]*$/.test(text) ? 'literal' : 'attribute' });
                   }

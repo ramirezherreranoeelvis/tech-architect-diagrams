@@ -13,7 +13,10 @@ import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
 import { CLASS_LANGUAGES, classElements, classSource, languagesOf, pickLanguages } from './class-languages';
 import { SYNC_ACTIONS, classNames, slotsAsAttributes, classUsers, findClassFile, insertMembers, locateElement, relationsOf, restorableMembers, rewriteInheritance, withInheritance, planSync, type SyncAction } from './member-sync';
-import { readJavaMethods, type JavaMethodInfo } from './java-members';
+import { type JavaMethodInfo } from './java-members';
+import { planRefresh } from './code-refresh';
+import { extensionsOf, languageOfFile, linkTypes, type CodeType } from './code-types';
+import { findCodeTypes } from './code-files';
 import { syncDiagramWithCode } from './method-links';
 import { consumeProjectsDrag, draggedFromProjects, recentProjectsDrag, revealInProjects } from './projects-view';
 import { definesTables, readLinkedSource, readText, sourceEntries, sourcePath, writeLinkedFile, type LinkedSource } from './sql-source';
@@ -372,6 +375,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                         if (message.kind === 'openNode') { await this.openNode(document, message.names, message.reveal); return; }
                         if (message.kind === 'hostAction') {
                               if (message.id === 'addAll') await this.addAll(session);
+                              else if (message.id === 'refreshFromCode') await this.refreshFromCode(session);
                               else if (message.id === 'applySql') await this.applySql(document.uri);
                               else if (message.id === 'discardSql') await this.discardSql(document.uri);
                               else if (message.id === 'languages') await this.chooseLanguages(document.uri);
@@ -590,7 +594,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const current = parseObject(session.document.getText());
             if (!current) { void vscode.window.showWarningMessage('El diagrama no es un JSON válido: corrígelo como texto antes de añadirle elementos.'); return; }
             const code = typeof current['code'] === 'string' ? current['code'] : '';
-            const result = await addToUmlCode(code, type, items, session.document.uri);
+            const result = await addToUmlCode(code, type, items, session.document.uri, languagesOf(current));
             log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}] carpetas: [${result.folders.join(', ')}]`);
             if (result.added.length) await session.change({ kind: 'change', code: result.code }, true);
             const notes = [
@@ -642,13 +646,15 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   return;
             }
             if (type !== 'class') return;
-            const sources = await vscode.workspace.findFiles(new vscode.RelativePattern(here, '**/*.java'), `**/{${SKIPPED_FOLDERS.join(',')}}/**`, 2000);
+            // El código de los lenguajes del diagrama (todos, si no tiene): un archivo puede traer varias clases.
+            const extensions = extensionsOf(languagesOf(current));
+            const sources = (await vscode.workspace.findFiles(new vscode.RelativePattern(here, `**/*.{${extensions.join(',')}}`), `**/{${SKIPPED_FOLDERS.join(',')}}/**`, 2000)).filter(uri => !!languageOfFile(uri.path));
             const project = await projectOf(here);
             const nodes = project ? await vscode.workspace.findFiles(new vscode.RelativePattern(mirrorOf(project, here), `**/*${NODE_SUFFIX}`), undefined, 2000) : [];
             const classNodes = (await Promise.all(nodes.map(async node => (await readCode(node)).type === 'class' ? node : undefined))).filter((node): node is vscode.Uri => !!node);
             const byName = (a: vscode.Uri, b: vscode.Uri) => path.posix.basename(a.path).localeCompare(path.posix.basename(b.path), undefined, { numeric: true, sensitivity: 'base' });
             const items = [...sources.sort(byName), ...classNodes.sort(byName)];
-            if (!items.length) { void vscode.window.showInformationMessage(`No hay clases (.java ni nodos UML) en ${vscode.workspace.asRelativePath(here)}.`); return; }
+            if (!items.length) { void vscode.window.showInformationMessage(`No hay clases (archivos de código ${extensions.map(extension => `.${extension}`).join(', ')} ni nodos UML) en ${vscode.workspace.asRelativePath(here)}.`); return; }
             await this.addToUmlDiagram(items, session);
       }
 
@@ -931,6 +937,49 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             void vscode.window.showInformationMessage(`Restaurados ${picked.length} en ${element.label ?? element.id}.`);
       }
 
+      /**
+       * "Actualizar desde el código" (diagrama de clases; ver code-refresh.ts): deja las clases como en sus .java
+       * (miembros, tipo y relaciones con su multiplicidad). Sin `ids`, todas; con ellos, solo esas y sus relaciones.
+       * Se elige qué cambiar; lo demás queda como está.
+       */
+      private async refreshFromCode(session: Session, ids?: string[]): Promise<void> {
+            const json = parseObject(session.document.getText());
+            if (!json || typeof json['code'] !== 'string') { void vscode.window.showWarningMessage('El diagrama no es un JSON válido: corrígelo como texto antes de actualizarlo.'); return; }
+            if (diagramType(session.document) !== 'class') return;
+            const code = json['code'];
+            const elements = diagramElements(code).filter(element => /^(?:abstract class|class|interface|enum|record)$/.test(element.keyword));
+            if (!elements.length) { void vscode.window.showInformationMessage('El diagrama no tiene clases.'); return; }
+            const scope = ids?.length ? new Set(ids) : undefined;
+            // Se leen todas (no solo las elegidas): una relación depende también de lo que guarda la otra clase.
+            // En los lenguajes del diagrama (todos, si no tiene); una clase puede estar en un archivo con otras (`modelo.ts`).
+            const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Leyendo las clases del diagrama' },
+                  () => findCodeTypes(elements.slice(0, 400).flatMap(element => classNames(element)), session.document.uri, languagesOf(json)));
+            const read: { id: string; type: CodeType }[] = [];
+            const missing: string[] = [];
+            for (const element of elements) {
+                  const hit = classNames(element).map(name => found.get(name)).find(Boolean);
+                  if (hit) read.push({ id: element.id, type: hit.type });
+                  else if (!scope || scope.has(element.id)) missing.push(element.id);
+            }
+            // Las pistas de JavaScript (`cliente` → Cliente) y las bases que son interfaces, con todas las clases del diagrama.
+            const linked = linkTypes(read.map(item => item.type), elements.map(element => element.id));
+            const types = new Map(read.map((item, index) => [item.id, linked[index]]));
+            const changes = planRefresh(code, types, scope);
+            const without = missing.length ? `Sin archivo de código (no se tocan): ${missing.slice(0, 8).join(', ')}${missing.length > 8 ? '…' : ''}.` : '';
+            if (!changes.length) { void vscode.window.showInformationMessage([scope ? 'Lo elegido ya está como en el código.' : 'El diagrama ya está como en el código.', without].filter(Boolean).join(' ')); return; }
+            const picked = await vscode.window.showQuickPick(changes.map(change => ({ label: change.label, description: change.description, detail: change.detail, picked: true, change })), {
+                  title: `Actualizar desde el código${scope ? ` · ${scope.size === 1 ? [...scope][0] : `${scope.size} elementos`}` : ''}`,
+                  placeHolder: ['Elige qué volver a dejar como en el código', without].filter(Boolean).join(' · '),
+                  canPickMany: true, matchOnDescription: true, matchOnDetail: true,
+            });
+            if (!picked?.length) return;
+            const next = picked.reduce((text, choice) => choice.change.apply(text), code);
+            if (next === code) return;
+            await session.change({ kind: 'change', code: next }, true);
+            log.info(`Actualizar desde el código: ${picked.map(choice => choice.label).join(' | ')}`);
+            void vscode.window.showInformationMessage(`Actualizado desde el código: ${picked.length} ${picked.length === 1 ? 'cambio' : 'cambios'}.`);
+      }
+
       /** Lenguajes aceptados por el diagrama (`"languages"`); Java si no tiene. */
       private classLanguages(session: Session): string[] {
             const json = parseObject(session.document.getText()) ?? {};
@@ -1014,6 +1063,11 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const code = json['code'];
             const found = locateElement(code, info.nodeId);
             if (!found) return;
+            if (info.action === 'refreshFromCode') {
+                  const ids = Array.isArray((data as { ids?: unknown }).ids) ? ((data as { ids: unknown[] }).ids).filter((id): id is string => typeof id === 'string') : [info.nodeId];
+                  await this.refreshFromCode(session, ids);
+                  return;
+            }
             const element = slotsAsAttributes(found.element);
             if (info.action === 'createClass') { await this.createClassFile(session, element, found.folders); return; }
             if (info.action === 'deleteClass') { await this.deleteClassFile(session, element); return; }
@@ -1066,11 +1120,12 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const json = parseObject(session.document.getText());
             const found = json && typeof json['code'] === 'string' && typeof info.nodeId === 'string' ? locateElement(json['code'], info.nodeId) : undefined;
             if (!found) { reply([]); return; }
-            const languages = this.classLanguages(session);
+            // En cualquier lenguaje (los del diagrama, o todos): una clase puede compartir archivo con otras (`modelo.ts`).
+            const languages = languagesOf(json ?? {});
             const read = async (names: string[]) => {
-                  const file = await findClassFile(names, session.document.uri, languages, true).catch(() => undefined);
-                  if (!file || file.language.id !== 'java') return undefined;
-                  return readJavaMethods((await vscode.workspace.openTextDocument(file.uri)).getText());
+                  const types = await findCodeTypes(names, session.document.uri, languages).catch(() => undefined);
+                  const hit = names.map(name => types?.get(name)).find(Boolean);
+                  return hit && { type: hit.type, methods: hit.type.methods };
             };
             const own = await read(classNames(found.element));
             if (!own) { reply([]); return; }

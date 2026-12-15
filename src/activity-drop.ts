@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { CLASS_LANGUAGES } from './class-languages';
-import { readJavaMethods } from './java-members';
+import { languageOfFile, readCodeTypes } from './code-types';
 import { diagramElements, isNodeFile } from './tad-project';
 
 /**
@@ -79,10 +79,18 @@ export async function droppedClass(uri: vscode.Uri): Promise<{ name: string; met
       }
       const extension = path.posix.extname(file).slice(1).toLowerCase();
       if (!CLASS_LANGUAGES.some(language => path.posix.extname(language.file('X')).slice(1) === extension)) return undefined;
-      const java = extension === 'java' ? readJavaMethods(text) : undefined;
       const base = file.replace(/\.[^.]+$/, '');
-      const name = java?.type.name ?? base.split(/[_-]/).map(part => part ? part[0].toUpperCase() + part.slice(1) : '').join('');
-      return { name, methods: java?.methods.map(method => method.text) ?? [] };
+      const pascal = base.split(/[_-]/).map(part => part ? part[0].toUpperCase() + part.slice(1) : '').join('');
+      // En cualquier lenguaje; un archivo con varias clases (`modelo.ts`): la de su nombre o, si no, se elige.
+      const language = languageOfFile(file);
+      const types = language ? readCodeTypes(text, language) : [];
+      let type = types.find(candidate => candidate.name.toLowerCase() === pascal.toLowerCase()) ?? (types.length === 1 ? types[0] : undefined);
+      if (!type && types.length > 1) {
+            const picked = await vscode.window.showQuickPick(types.map(candidate => ({ label: candidate.name, description: candidate.kind, candidate })), { title: `${file} tiene varias clases`, placeHolder: '¿Cuál entra al diagrama de actividades?' });
+            if (!picked) return undefined;
+            type = picked.candidate;
+      }
+      return { name: type?.name ?? pascal, methods: type?.methods.map(method => method.text) ?? [] };
 }
 
 /** Pregunta cómo entra la clase soltada: su carril, o el carril de uno de sus métodos (`Clase.metodo`). */

@@ -9,11 +9,23 @@
 export interface JavaType {
       kind: 'class' | 'abstract' | 'interface' | 'enum' | 'record';
       name: string;
+      /**
+       * Lo que el lenguaje llama de otra forma y UML no tiene: se dibuja con su figura más cercana y este estereotipo
+       * (`struct`, `trait`, `type`, `object`, `annotation`…). Se escribe en la clase como `stereotype: 'struct'`.
+       */
+      stereotype?: string;
       members: string[];
       /** `extends`: la clase padre (o las interfaces que extiende una interfaz), sin paquete ni genéricos. */
       extends?: string[];
       /** `implements`: las interfaces que implementa. */
       implements?: string[];
+      /** Tipos guardados en sus atributos (`Cliente cliente`, `List<Item> items` → Cliente, List, Item): asociaciones. */
+      fields?: string[];
+      /** Multiplicidad que se deduce del atributo hacia cada tipo guardado: `*` (lista, set, arreglo), `1` (final o con
+       *  valor inicial) o `0..1` (Optional, o un atributo que puede quedar en null). Sin entrada si no se deduce. */
+      multiplicity?: Record<string, string>;
+      /** Tipos que solo usa dentro de métodos (parámetros, retorno, variables locales, `new`, llamadas estáticas): dependencias. */
+      uses?: string[];
 }
 
 const MODIFIERS = new Set(['public', 'private', 'protected', 'static', 'final', 'abstract', 'synchronized', 'native', 'transient', 'volatile', 'default', 'strictfp', 'sealed', 'non-sealed']);
@@ -36,8 +48,14 @@ export function readJavaType(source: string, onMethod?: (method: JavaMethodInfo)
       const keyword = header[2] as 'class' | 'interface' | 'enum' | 'record';
       const kind = keyword === 'class' && modifiers.includes('abstract') ? 'abstract' : keyword;
       const name = header[3];
+      // `@interface Ruta`: una anotación (una interfaz con «annotation»).
+      const keywordAt = header.index + header[0].lastIndexOf(keyword, header[0].length - name.length - 1);
+      const stereotype = keyword === 'interface' && /@\s*$/.test(text.slice(Math.max(0, keywordAt - 4), keywordAt)) ? 'annotation' : undefined;
       let index = header.index + header[0].length;
       const members: string[] = [];
+      const fields = new Set<string>();
+      const uses = new Set<string>();
+      const multiplicity = new Map<string, string>();
 
       // Record: sus componentes, entre paréntesis tras el nombre (y los genéricos), son atributos.
       if (keyword === 'record') {
@@ -46,13 +64,18 @@ export function readJavaType(source: string, onMethod?: (method: JavaMethodInfo)
             const brace = text.indexOf('{', index);
             if (open >= 0 && (brace < 0 || open < brace)) {
                   const close = matching(text, open, '(', ')');
-                  for (const param of params(text.slice(open + 1, close))) members.push(`+${param.name}: ${param.type}`);
+                  for (const param of params(text.slice(open + 1, close))) {
+                        members.push(`+${param.name}: ${param.type}`);
+                        typeNames(param.type).forEach(type => fields.add(type));
+                        // Un componente de record siempre se asigna al crearlo: como un atributo final.
+                        fieldMultiplicity(param.type, true, multiplicity);
+                  }
                   index = close + 1;
             }
       }
 
       const open = text.indexOf('{', index);
-      if (open < 0) return { kind, name, members };
+      if (open < 0) return { kind, name, ...(stereotype ? { stereotype } : {}), members, ...(fields.size ? { fields: [...fields], multiplicity: Object.fromEntries(multiplicity) } : {}) };
       // Cabecera tras el nombre: `<T> extends Base<T> implements A, B` (sin genéricos ni paquetes).
       let tail = '';
       for (let i = index, depth = 0; i < open; i++) {
@@ -80,11 +103,17 @@ export function readJavaType(source: string, onMethod?: (method: JavaMethodInfo)
       for (const segment of segments) {
             const member = memberLines(segment, name, keyword === 'interface', onMethod);
             if (member) members.push(...member);
+            references(segment, fields, uses, multiplicity);
       }
-      return { kind, name, members, ...(parents.length ? { extends: parents } : {}), ...(contracts.length ? { implements: contracts } : {}) };
+      for (const type of [name, ...fields]) uses.delete(type);
+      fields.delete(name);
+      return {
+            kind, name, ...(stereotype ? { stereotype } : {}), members, ...(parents.length ? { extends: parents } : {}), ...(contracts.length ? { implements: contracts } : {}),
+            ...(fields.size ? { fields: [...fields], multiplicity: Object.fromEntries(multiplicity) } : {}), ...(uses.size ? { uses: [...uses] } : {}),
+      };
 }
 
-interface Segment { text: string; block: boolean }
+interface Segment { text: string; block: boolean; body?: string }
 
 /** El ';' que cierra las constantes de un enum (fuera de paréntesis y llaves). */
 function constantsEnd(body: string): number {
@@ -109,7 +138,7 @@ function topLevelSegments(body: string): Segment[] {
                   const head = body.slice(start, i);
                   // `= {1, 2}` o `= () -> { … }`: es el valor de un atributo, que sigue hasta el ';'.
                   if (head.includes('=')) { i = end; continue; }
-                  segments.push({ text: head, block: true });
+                  segments.push({ text: head, block: true, body: body.slice(i + 1, end) });
                   i = end;
                   start = end + 1;
             }
@@ -117,6 +146,60 @@ function topLevelSegments(body: string): Segment[] {
       const tail = body.slice(start).trim();
       if (tail) segments.push({ text: tail, block: false });
       return segments;
+}
+
+/** Nombres de tipo dentro de un tipo (`Map<String, List<Item>>` → Map, String, List, Item; `a.b.Cliente` → Cliente). */
+function typeNames(type: string): string[] {
+      return [...type.matchAll(/(?:[A-Za-z_$][\w$]*\.)*([A-Z][\w$]*)/g)].map(match => match[1]);
+}
+
+/**
+ * Qué tipos guarda (atributos: asociación) y cuáles solo usa (dentro de métodos: dependencia). Lo que usa se lee
+ * por convención Java: identificadores con mayúscula inicial; luego solo cuentan las clases que están en el diagrama.
+ */
+function references(segment: Segment, fields: Set<string>, uses: Set<string>, multiplicity: Map<string, string>): void {
+      const text = segment.text.replace(/\s+/g, ' ').trim();
+      if (!text || /\b(?:class|interface|enum|record)\s+[A-Za-z_$]/.test(text)) return;
+      const paren = text.indexOf('(');
+      const equals = text.indexOf('=');
+      const isMethod = segment.block || (paren >= 0 && (equals < 0 || paren < equals));
+      if (isMethod) {
+            for (const type of typeNames(`${text} ${segment.body ?? ''}`)) uses.add(type);
+            return;
+      }
+      const { modifiers, rest } = takeModifiers(text);
+      const declarators = splitTop(rest, ',');
+      const type = splitType((declarators[0] ?? '').split('=')[0])?.type;
+      if (!type) return;
+      typeNames(type).forEach(name => fields.add(name));
+      // `final` o con valor inicial (`= new Direccion()`): siempre tiene uno. Si no, puede quedar en null.
+      fieldMultiplicity(type, modifiers.includes('final') || declarators.every(part => part.includes('=')), multiplicity);
+      // Lo que va en el valor inicial (`= Fabrica.crear()`) se usa, no se guarda (salvo su propio tipo).
+      for (const part of declarators) if (part.includes('=')) for (const name of typeNames(part.slice(part.indexOf('=') + 1))) uses.add(name);
+}
+
+/** Colecciones de Java: su elemento es "muchos" (`List<Item>` → Item: `*`). */
+const COLLECTIONS = new Set(['List', 'Set', 'Collection', 'Iterable', 'Queue', 'Deque', 'ArrayList', 'LinkedList', 'HashSet', 'LinkedHashSet', 'TreeSet',
+      'SortedSet', 'NavigableSet', 'Vector', 'Stack', 'ArrayDeque', 'PriorityQueue', 'CopyOnWriteArrayList', 'Stream', 'Flux']);
+const MAPS = new Set(['Map', 'HashMap', 'LinkedHashMap', 'TreeMap', 'SortedMap', 'NavigableMap', 'ConcurrentHashMap', 'EnumMap']);
+
+/**
+ * Multiplicidad del extremo de destino según el tipo del atributo. Solo lo que el tipo dice con seguridad: el elemento
+ * de una colección, arreglo o el valor de un Map es `*`; `Optional<X>` y `Mono<X>`, `0..1`; un tipo simple, `1` si siempre
+ * tiene valor (`final`, valor inicial) o `0..1` si no. Los argumentos de otros genéricos (`Foo<Bar>`) no se deducen.
+ * Si una clase se guarda en varios atributos, gana la colección.
+ */
+function fieldMultiplicity(type: string, assigned: boolean, multiplicity: Map<string, string>): void {
+      const set = (name: string, value: string) => { if (multiplicity.get(name) !== '*') multiplicity.set(name, value); };
+      const compact = type.replace(/\s+/g, '');
+      if (compact.endsWith('[]')) { typeNames(compact).forEach(name => set(name, '*')); return; }
+      const generic = /^(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)<(.*)>$/.exec(compact);
+      if (!generic) { typeNames(compact).forEach(name => set(name, assigned ? '1' : '0..1')); return; }
+      const [, outer, inner] = generic;
+      const args = splitTop(inner, ',');
+      if (COLLECTIONS.has(outer)) for (const name of typeNames(args[0] ?? '')) set(name, '*');
+      else if (MAPS.has(outer)) for (const name of typeNames(args[1] ?? '')) set(name, '*');
+      else if (outer === 'Optional' || outer === 'Mono') for (const name of typeNames(args[0] ?? '')) set(name, '0..1');
 }
 
 function memberLines(segment: Segment, typeName: string, inInterface: boolean, onMethod?: (method: JavaMethodInfo) => void): string[] | undefined {
@@ -133,10 +216,12 @@ function memberLines(segment: Segment, typeName: string, inInterface: boolean, o
             if (!parts?.type || parts.name === typeName) return undefined;
             const close = matching(text, paren, '(', ')');
             const args = params(text.slice(paren + 1, close)).map(param => `${param.name}: ${param.type}`).join(', ');
-            const line = `${visibility(modifiers, inInterface)}${parts.name}(${args}): ${parts.type}`;
             const isStatic = modifiers.includes('static');
-            // Sin cuerpo: abstracto (en una interfaz, salvo `default` y `static`).
-            onMethod?.({ text: line, name: parts.name, isStatic, isAbstract: modifiers.includes('abstract') || inInterface && !segment.block && !isStatic && !modifiers.includes('default') });
+            // Sin cuerpo: abstracto (en una interfaz, salvo `default`, `static` y `private`, que tienen cuerpo).
+            const isAbstract = modifiers.includes('abstract') || inInterface && !segment.block && !isStatic && !modifiers.includes('default');
+            // UML: `{static}` se dibuja subrayado y `{abstract}` en cursiva.
+            const line = `${visibility(modifiers, inInterface)}${parts.name}(${args}): ${parts.type}${isStatic ? ' {static}' : isAbstract ? ' {abstract}' : ''}`;
+            onMethod?.({ text: line, name: parts.name, isStatic, isAbstract });
             return [line];
       }
       const { modifiers, rest } = takeModifiers(text);
@@ -145,7 +230,9 @@ function memberLines(segment: Segment, typeName: string, inInterface: boolean, o
       const first = splitType(declarators[0] ?? '');
       if (!first?.type) return undefined;
       const names = [first.name, ...declarators.slice(1).map(part => /^([A-Za-z_$][\w$]*)/.exec(part)?.[1]).filter((name): name is string => !!name)];
-      return names.map(name => `${visibility(modifiers, inInterface)}${name}: ${first.type}`);
+      // Las constantes de una interfaz son de la interfaz (estáticas) aunque no lo digan.
+      const isStatic = modifiers.includes('static') || inInterface;
+      return names.map(name => `${visibility(modifiers, inInterface)}${name}: ${first.type}${isStatic ? ' {static}' : ''}`);
 }
 
 function takeModifiers(text: string): { modifiers: string[]; rest: string } {
@@ -172,8 +259,9 @@ function params(text: string): { type: string; name: string }[] {
 }
 
 function visibility(modifiers: string[], inInterface: boolean): string {
-      if (modifiers.includes('public') || inInterface) return '+';
+      // En una interfaz todo es público, salvo los métodos `private` (Java 9+).
       if (modifiers.includes('private')) return '-';
+      if (modifiers.includes('public') || inInterface) return '+';
       if (modifiers.includes('protected')) return '#';
       return '~';
 }

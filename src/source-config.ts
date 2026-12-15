@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import { extensionsOf, languageOfFile } from './code-types';
 
 /**
  * Lectura de código para los diagramas independientes (no los de un proyecto diagrama, ver
@@ -15,13 +16,13 @@ import * as path from 'node:path';
  *
  * - `types`: extensiones de código que se leen al soltarlas en un diagrama, y que en Proyectos se ven
  *   dentro de esa carpeta además de los diagramas (para poder arrastrarlas). `*`, vacío o sin la clave:
- *   todos los que la extensión sabe leer (hoy: java).
+ *   todos los que la extensión sabe leer (ver code-types.ts). Vale la extensión (`py`) o el lenguaje (`python`).
  *
  * Sin ningún archivo, también se leen todos.
  */
 export const SOURCE_FILE = 'techarchitect.properties';
-/** Lenguajes cuyos tipos y miembros se saben leer (ver java-members.ts). */
-export const READABLE_TYPES = ['java'];
+/** Extensiones cuyos tipos y miembros se saben leer (ver code-types.ts). */
+export const READABLE_TYPES = extensionsOf();
 
 export interface SourceConfig {
       folder: vscode.Uri;
@@ -56,7 +57,7 @@ export async function readsMembers(file: vscode.Uri): Promise<boolean> {
       const type = path.posix.extname(file.path).slice(1).toLowerCase();
       if (!READABLE_TYPES.includes(type)) return false;
       const config = await nearestConfig(file);
-      return !config || config.types.includes(type);
+      return !config || config.types.includes(type) || config.types.includes(languageOfFile(file.path) ?? type);
 }
 
 /** Contenido inicial: todos los lenguajes por defecto, con los de la carpeta como ejemplo para elegir solo algunos. */

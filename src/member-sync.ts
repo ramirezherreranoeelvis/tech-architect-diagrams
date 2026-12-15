@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import { CLASS_LANGUAGES, javaLike, member, typeIn, type ClassLanguage, type Member } from './class-languages';
 import type { DiagramElement } from './tad-project';
 import { readJavaType } from './java-members';
+import { findCodeTypes } from './code-files';
+import { languageOfFile } from './code-types';
 
 /**
  * "Sincronización" del menú de un elemento UML con atributos y métodos (clase, interfaz, boundary, control,
@@ -107,6 +109,13 @@ export async function findClassFile(names: string[], near: vscode.Uri, languages
       const found = files.flatMap(file => (index.get(file.toLowerCase()) ?? []).filter(uri => path.posix.basename(uri.path) === file))
             .map(uri => ({ uri, language: accepted.find(language => names.some(name => language.file(name) === path.posix.basename(uri.path))) }))
             .filter((item): item is { uri: vscode.Uri; language: ClassLanguage } => !!item.language);
+      if (!found.length) {
+            // Sin archivo con su nombre: un archivo con varias clases que la declara (`Cliente` en `modelo.ts`).
+            const typed = await findCodeTypes(names, near, languages).catch(() => undefined);
+            const hit = names.map(name => typed?.get(name)).find(Boolean);
+            const language = hit && accepted.find(item => item.id === languageOfFile(hit.uri.path));
+            return hit && language ? { uri: hit.uri, language } : undefined;
+      }
       if (found.length <= 1) return found[0];
       const score = (item: { uri: vscode.Uri; language: ClassLanguage }) => {
             const a = near.path.split('/'), b = item.uri.path.split('/');
@@ -177,7 +186,7 @@ export async function planSync(action: SyncAction, element: DiagramElement, file
             const missing = [...(creating ? wantedMethods : wantedFields).values()].filter(item => !existing.has(item.name));
             const lastField = fields.at(-1);
             const items: SyncPlan['items'] = missing.map(item => {
-                  const text = creating ? methodText(item, java.keyword === 'interface', indent, eol) : `${indent}${javaLike(item.visibility)}${typeIn('java', item.type || 'Object')} ${item.name};`;
+                  const text = creating ? methodText(item, java.keyword === 'interface', indent, eol) : `${indent}${javaLike(item.visibility)}${item.isStatic ? 'static ' : ''}${typeIn('java', item.type || 'Object')} ${item.name};`;
                   return {
                         label: creating ? `${item.name}(${item.params.map(param => param.name).join(', ')})` : item.name,
                         detail: text.trim().split(/\r?\n/)[0],
@@ -356,8 +365,9 @@ function memberRange(doc: vscode.TextDocument, item: JavaMember): vscode.Range {
 
 function methodText(item: Member, inInterface: boolean, indent: string, eol: string): string {
       const signature = `${typeIn('java', item.type || 'void')} ${item.name}(${item.params.map(param => `${typeIn('java', param.type || 'Object')} ${param.name}`).join(', ')})`;
-      if (inInterface) return `${indent}${signature};`;
-      return [`${indent}${javaLike(item.visibility)}${signature} {`, `${indent}${indent}throw new UnsupportedOperationException("Por implementar");`, `${indent}}`].join(eol);
+      if (inInterface && !item.isStatic) return `${indent}${signature};`;
+      if (item.isAbstract && !inInterface) return `${indent}${javaLike(item.visibility)}abstract ${signature};`;
+      return [`${indent}${inInterface ? '' : javaLike(item.visibility)}${item.isStatic ? 'static ' : ''}${signature} {`, `${indent}${indent}throw new UnsupportedOperationException("Por implementar");`, `${indent}}`].join(eol);
 }
 
 /** Sangría de los miembros del tipo (la del primero, o 4 espacios). */

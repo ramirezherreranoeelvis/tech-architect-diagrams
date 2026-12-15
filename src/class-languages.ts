@@ -49,15 +49,35 @@ export function classElements(elements: readonly DiagramElement[]): DiagramEleme
       return elements.filter(element => ['class', 'abstract class', 'interface', 'enum', 'record'].includes(element.keyword));
 }
 
-export interface Member { visibility: '+' | '-' | '#' | '~' | ''; name: string; type: string; params: { name: string; type: string }[]; method: boolean; literal: boolean }
+export interface Member {
+      visibility: '+' | '-' | '#' | '~' | ''; name: string; type: string; params: { name: string; type: string }[]; method: boolean; literal: boolean;
+      /** `{static}`: de la clase, no de cada objeto. */
+      isStatic?: boolean;
+      /** `{abstract}`: un método sin cuerpo. */
+      isAbstract?: boolean;
+}
 
-/** `+guardar(id: int): void`, `-nombre: String`, `String nombre`, `ACTIVO` → partes de un miembro. */
+/** `+guardar(id: int): void {static}`, `-nombre: String`, `String nombre`, `ACTIVO` → partes de un miembro. */
 export function member(text: string, kind: string): Member | undefined {
       let rest = text.trim().replace(/[;,]$/, '');
       if (!rest) return undefined;
+      // Propiedades UML al final: `{static}`, `{abstract}`, `{readOnly}`…
+      const props = new Set<string>();
+      rest = rest.replace(/\s*((?:\{[^{}]*\}\s*)+)$/, (_, block: string) => {
+            for (const match of block.matchAll(/\{([^}]*)\}/g)) match[1].split(',').forEach(prop => props.add(prop.trim().toLowerCase()));
+            return '';
+      });
       const visibility = /^[+\-#~]/.test(rest) ? rest[0] as Member['visibility'] : '';
       if (visibility) rest = rest.slice(1).trim();
-      rest = rest.replace(/^(static|final|abstract)\s+/g, '');
+      for (let word; (word = /^(static|final|abstract)\s+/.exec(rest));) { props.add(word[1]); rest = rest.slice(word[0].length); }
+      const parsed = memberParts(rest, visibility, kind);
+      if (!parsed) return undefined;
+      if (props.has('static') && !parsed.literal) parsed.isStatic = true;
+      if (props.has('abstract') && parsed.method) parsed.isAbstract = true;
+      return parsed;
+}
+
+function memberParts(rest: string, visibility: Member['visibility'], kind: string): Member | undefined {
       if (kind === 'enum' && /^[A-Za-z_]\w*$/.test(rest)) return { visibility, name: rest, type: '', params: [], method: false, literal: true };
       const call = /^([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?::\s*(.+))?$/.exec(rest);
       if (call) {
@@ -126,12 +146,14 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                         lines.push(`public enum ${name} {`, `    ${literals.map(l => l.name).join(', ')}${methods.length ? ';' : ''}`);
                   } else {
                         lines.push(`public ${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name} {`);
-                        for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${t(f.type)} ${f.name};`);
+                        for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${f.isStatic ? 'static ' : ''}${t(f.type)} ${f.name};`);
                   }
                   for (const m of methods) {
                         const signature = `${t(m.type)} ${m.name}(${m.params.map(p => `${t(p.type || 'Object')} ${p.name}`).join(', ')})`;
-                        if (kind === 'interface') lines.push(`    ${signature};`);
-                        else lines.push(`    ${javaLike(m.visibility)}${signature} {`, `        throw new UnsupportedOperationException("${todo}");`, '    }');
+                        if (kind === 'interface' && m.visibility === '-') lines.push(`    private ${m.isStatic ? 'static ' : ''}${signature} {`, `        throw new UnsupportedOperationException("${todo}");`, '    }');
+                        else if (kind === 'interface' && !m.isStatic) lines.push(`    ${signature};`);
+                        else if (m.isAbstract && kind === 'abstract class') lines.push(`    ${javaLike(m.visibility)}abstract ${signature};`);
+                        else lines.push(`    ${kind === 'interface' ? '' : javaLike(m.visibility)}${m.isStatic ? 'static ' : ''}${signature} {`, `        throw new UnsupportedOperationException("${todo}");`, '    }');
                   }
                   lines.push('}');
                   break;
@@ -143,11 +165,16 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'enum') lines.push(`enum class ${name} {`, `    ${literals.map(l => l.name).join(', ')}`, '}');
                   else {
                         lines.push(`${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name} {`);
-                        for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : f.visibility === '-' ? 'private ' : ''}var ${f.name}: ${t(f.type)}${kind === 'interface' ? '' : ' = TODO()'}`);
-                        for (const m of methods) {
-                              const signature = `fun ${m.name}(${m.params.map(p => `${p.name}: ${t(p.type || 'Any')}`).join(', ')}): ${t(m.type)}`;
-                              lines.push(kind === 'interface' ? `    ${signature}` : `    ${signature} = TODO("${todo}")`);
-                        }
+                        // Lo estático va en el `companion object`.
+                        const body = (statics: boolean, pad: string) => {
+                              for (const f of fields.filter(item => !!item.isStatic === statics)) lines.push(`${pad}${kind === 'interface' && !statics ? '' : f.visibility === '-' ? 'private ' : ''}var ${f.name}: ${t(f.type)}${kind === 'interface' && !statics ? '' : ' = TODO()'}`);
+                              for (const m of methods.filter(item => !!item.isStatic === statics)) {
+                                    const signature = `fun ${m.name}(${m.params.map(p => `${p.name}: ${t(p.type || 'Any')}`).join(', ')}): ${t(m.type)}`;
+                                    lines.push(kind === 'interface' && !statics ? `${pad}${signature}` : m.isAbstract && kind === 'abstract class' ? `${pad}abstract ${signature}` : `${pad}${signature} = TODO("${todo}")`);
+                              }
+                        };
+                        body(false, '    ');
+                        if ([...fields, ...methods].some(item => item.isStatic)) { lines.push('    companion object {'); body(true, '        '); lines.push('    }'); }
                         lines.push('}');
                   }
                   break;
@@ -158,10 +185,12 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'enum') lines.push(`public enum ${name}`, '{', `    ${literals.map(l => l.name).join(', ')}`, '}');
                   else {
                         lines.push(`public ${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name}`, '{');
-                        for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${t(f.type)} ${cap(f.name)} { get; set; }`);
+                        for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${f.isStatic ? 'static ' : ''}${t(f.type)} ${cap(f.name)} { get; set; }`);
                         for (const m of methods) {
                               const signature = `${t(m.type)} ${cap(m.name)}(${m.params.map(p => `${t(p.type || 'object')} ${p.name}`).join(', ')})`;
-                              lines.push(kind === 'interface' ? `    ${signature};` : `    ${javaLike(m.visibility)}${signature} => throw new NotImplementedException("${todo}");`);
+                              lines.push(kind === 'interface' && !m.isStatic ? `    ${signature};`
+                                    : m.isAbstract && kind === 'abstract class' ? `    ${javaLike(m.visibility)}abstract ${signature};`
+                                    : `    ${kind === 'interface' ? '' : javaLike(m.visibility)}${m.isStatic ? 'static ' : ''}${signature} => throw new NotImplementedException("${todo}");`);
                         }
                         lines.push('}');
                   }
@@ -174,8 +203,12 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else {
                         lines.push(`export ${kind === 'abstract class' ? 'abstract class' : 'class'} ${name} {`);
                         const vis = (v: Member['visibility']) => v === '-' ? 'private ' : v === '#' ? 'protected ' : '';
-                        for (const f of fields) lines.push(`    ${vis(f.visibility)}${f.name}!: ${t(f.type)};`);
-                        for (const m of methods) lines.push(`    ${vis(m.visibility)}${m.name}(${m.params.map(p => `${p.name}: ${t(p.type || 'unknown')}`).join(', ')}): ${t(m.type)} {`, `        throw new Error('${todo}');`, '    }');
+                        for (const f of fields) lines.push(f.isStatic ? `    ${vis(f.visibility)}static ${f.name}: ${t(f.type)};` : `    ${vis(f.visibility)}${f.name}!: ${t(f.type)};`);
+                        for (const m of methods) {
+                              const signature = `${m.name}(${m.params.map(p => `${p.name}: ${t(p.type || 'unknown')}`).join(', ')}): ${t(m.type)}`;
+                              if (m.isAbstract && kind === 'abstract class') lines.push(`    ${vis(m.visibility)}abstract ${signature};`);
+                              else lines.push(`    ${vis(m.visibility)}${m.isStatic ? 'static ' : ''}${signature} {`, `        throw new Error('${todo}');`, '    }');
+                        }
                         lines.push('}');
                   }
                   break;
@@ -185,8 +218,10 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else {
                         lines.push(...(kind === 'interface' ? ['/** Interfaz: impleméntala en una clase. */'] : kind === 'abstract class' ? ['/** Clase abstracta: no se instancia directamente. */'] : []));
                         lines.push(`export class ${name} {`);
-                        if (fields.length) lines.push(`    constructor(${fields.map(f => f.name).join(', ')}) {`, ...fields.map(f => `        /** @type {${t(f.type)}} */\n        this.${f.name} = ${f.name};`), ...(kind === 'record' ? ['        Object.freeze(this);'] : []), '    }');
-                        for (const m of methods) lines.push(`    ${m.visibility === '-' ? '#' : ''}${m.name}(${m.params.map(p => p.name).join(', ')}) {`, `        throw new Error('${todo}');`, '    }');
+                        for (const f of fields.filter(item => item.isStatic)) lines.push(`    /** @type {${t(f.type)}} */`, `    static ${f.visibility === '-' ? '#' : ''}${f.name};`);
+                        const own = fields.filter(item => !item.isStatic);
+                        if (own.length) lines.push(`    constructor(${own.map(f => f.name).join(', ')}) {`, ...own.map(f => `        /** @type {${t(f.type)}} */\n        this.${f.name} = ${f.name};`), ...(kind === 'record' ? ['        Object.freeze(this);'] : []), '    }');
+                        for (const m of methods) lines.push(`    ${m.isStatic ? 'static ' : ''}${m.visibility === '-' ? '#' : ''}${m.name}(${m.params.map(p => p.name).join(', ')}) {`, `        throw new Error('${todo}');`, '    }');
                         lines.push('}');
                   }
                   break;
@@ -194,15 +229,17 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
             case 'python': {
                   const imports = new Set<string>();
                   const body: string[] = [];
-                  const args = (m: Member) => ['self', ...m.params.map(p => `${p.name}: ${t(p.type || 'Any')}`)].join(', ');
+                  const args = (m: Member) => [...(m.isStatic ? [] : ['self']), ...m.params.map(p => `${p.name}: ${t(p.type || 'Any')}`)].join(', ');
                   if (kind === 'enum') { imports.add('from enum import Enum'); body.push(`class ${name}(Enum):`, ...(literals.length ? literals.map(l => `    ${l.name} = "${l.name}"`) : ['    pass'])); }
                   else if (kind === 'record') { imports.add('from dataclasses import dataclass'); body.push('@dataclass(frozen=True)', `class ${name}:`, ...(fields.length ? fields.map(f => `    ${f.name}: ${t(f.type)}`) : ['    pass'])); }
                   else {
                         const abstract = kind === 'abstract class' || kind === 'interface';
                         if (abstract) imports.add('from abc import ABC, abstractmethod');
+                        if (fields.some(f => f.isStatic)) imports.add('from typing import ClassVar');
                         body.push(`class ${name}${abstract ? '(ABC)' : ''}:`);
-                        for (const f of fields) body.push(`    ${f.visibility === '-' ? '_' : ''}${f.name}: ${t(f.type)}`);
-                        for (const m of methods) body.push(...(abstract ? ['    @abstractmethod'] : []), `    def ${m.name}(${args(m)}) -> ${t(m.type)}:`, `        raise NotImplementedError("${todo}")`);
+                        for (const f of fields) body.push(`    ${f.visibility === '-' ? '_' : ''}${f.name}: ${f.isStatic ? `ClassVar[${t(f.type)}]` : t(f.type)}`);
+                        // En una clase abstracta solo los `{abstract}`; en una interfaz, todos los que no son estáticos.
+                        for (const m of methods) body.push(...(m.isStatic ? ['    @staticmethod'] : kind === 'interface' || m.isAbstract && abstract ? ['    @abstractmethod'] : []), `    def ${m.name}(${args(m)}) -> ${t(m.type)}:`, `        raise NotImplementedError("${todo}")`);
                         if (!fields.length && !methods.length) body.push('    pass');
                   }
                   if ([...fields, ...methods].some(item => /\b(date|datetime)\b/.test(t(item.type)))) imports.add('from datetime import date, datetime');
@@ -218,10 +255,11 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'record') lines.push(`final readonly class ${name}`, '{', `    public function __construct(${fields.map(f => `public ${t(f.type)} $${f.name}`).join(', ')}) {}`, '}');
                   else {
                         lines.push(`${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name}`, '{');
-                        if (kind !== 'interface') for (const f of fields) lines.push(`    ${vis(f.visibility)} ${t(f.type)} $${f.name};`);
+                        if (kind !== 'interface') for (const f of fields) lines.push(`    ${vis(f.visibility)} ${f.isStatic ? 'static ' : ''}${t(f.type)} $${f.name};`);
                         for (const m of methods) {
-                              const signature = `${vis(m.visibility)} function ${m.name}(${m.params.map(p => `${p.type ? `${t(p.type)} ` : ''}$${p.name}`).join(', ')}): ${t(m.type)}`;
-                              lines.push(kind === 'interface' ? `    ${signature};` : `    ${signature}`, ...(kind === 'interface' ? [] : ['    {', `        throw new \\RuntimeException('${todo}');`, '    }']));
+                              const signature = `${vis(m.visibility)} ${m.isStatic ? 'static ' : ''}function ${m.name}(${m.params.map(p => `${p.type ? `${t(p.type)} ` : ''}$${p.name}`).join(', ')}): ${t(m.type)}`;
+                              const bodyless = kind === 'interface' || m.isAbstract && kind === 'abstract class';
+                              lines.push(bodyless ? `    ${kind === 'interface' ? '' : 'abstract '}${signature};` : `    ${signature}`, ...(bodyless ? [] : ['    {', `        throw new \\RuntimeException('${todo}');`, '    }']));
                         }
                         lines.push('}');
                   }
@@ -229,7 +267,8 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
             }
             case 'rust': {
                   const pubOf = (v: Member['visibility']) => v === '-' ? '' : 'pub ';
-                  const fn = (m: Member) => `fn ${snake(m.name)}(&self${m.params.map(p => `, ${snake(p.name)}: ${t(p.type || 'String')}`).join('')})${t(m.type) === '()' ? '' : ` -> ${t(m.type)}`}`;
+                  // Estático: una función asociada, sin `&self`.
+                  const fn = (m: Member) => `fn ${snake(m.name)}(${[...(m.isStatic ? [] : ['&self']), ...m.params.map(p => `${snake(p.name)}: ${t(p.type || 'String')}`)].join(', ')})${t(m.type) === '()' ? '' : ` -> ${t(m.type)}`}`;
                   if (kind === 'enum') lines.push('#[derive(Debug, Clone, Copy, PartialEq, Eq)]', `pub enum ${name} {`, ...literals.map(l => `    ${cap(l.name.toLowerCase())},`), '}');
                   else if (kind === 'interface' || kind === 'abstract class') lines.push(`pub trait ${name} {`, ...methods.map(m => `    ${fn(m)};`), '}');
                   else {
@@ -247,7 +286,8 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'interface' || kind === 'abstract class') lines.push(`type ${name} interface {`, ...methods.map(m => `    ${sig(m)}`), '}');
                   else {
                         lines.push(`type ${name} struct {`, ...fields.map(f => `    ${exported(f.name, f.visibility)} ${t(f.type)}`), '}');
-                        for (const m of methods) lines.push('', `func (r *${name}) ${sig(m)} {`, `    panic("${todo}")`, '}');
+                        // Estático: una función del paquete, sin receptor.
+                        for (const m of methods) lines.push('', `func ${m.isStatic ? '' : `(r *${name}) `}${sig(m)} {`, `    panic("${todo}")`, '}');
                   }
                   break;
             }
