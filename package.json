@@ -2,7 +2,7 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.91",
+  "version": "0.0.98",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -215,6 +215,11 @@
         "category": "TechArchitect: Nuevo diagrama"
       },
       {
+        "command": "techArchitect.newDiagram.system",
+        "title": "Sistema",
+        "category": "TechArchitect: Nuevo diagrama"
+      },
+      {
         "command": "techArchitect.diagram.showStyles",
         "title": "Mostrar panel de estilos",
         "category": "TechArchitect",
@@ -352,6 +357,10 @@
       {
         "command": "techArchitect.newProjectDiagram.folder",
         "title": "Carpetas / Paquetes"
+      },
+      {
+        "command": "techArchitect.newProjectDiagram.system",
+        "title": "Sistema"
       },
       {
         "command": "techArchitect.newUmlNode",
@@ -659,6 +668,10 @@
           "when": "false"
         },
         {
+          "command": "techArchitect.newDiagram.system",
+          "when": "false"
+        },
+        {
           "command": "techArchitect.diagram.linkSql",
           "when": "activeCustomEditorId == techArchitect.diagram && techArchitect.diagram.isSql"
         },
@@ -756,6 +769,10 @@
         },
         {
           "command": "techArchitect.newProjectDiagram.folder",
+          "when": "false"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.system",
           "when": "false"
         },
         {
@@ -1038,6 +1055,10 @@
         {
           "command": "techArchitect.newDiagram.folder",
           "group": "3_loose@5"
+        },
+        {
+          "command": "techArchitect.newDiagram.system",
+          "group": "3_loose@6"
         }
       ],
       "techArchitect.menu.project": [
@@ -1114,6 +1135,10 @@
         {
           "command": "techArchitect.newProjectDiagram.folder",
           "group": "3_loose@5"
+        },
+        {
+          "command": "techArchitect.newProjectDiagram.system",
+          "group": "3_loose@6"
         }
       ]
     },

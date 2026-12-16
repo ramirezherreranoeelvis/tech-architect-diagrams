@@ -30,6 +30,7 @@ export const NEW_DIAGRAMS: readonly { type: string; title: string; group: 'uml' 
       { type: 'gantt', title: 'Gantt', group: null, fileName: 'cronograma' },
       { type: 'web-component', title: 'Componentes web', group: null, fileName: 'componentes-web' },
       { type: 'folder', title: 'Carpetas / Paquetes', group: null, fileName: 'carpetas' },
+      { type: 'system', title: 'Sistema', group: null, fileName: 'sistema' },
 ];
 
 /** Los que se crean desde la extensión (Diagrama y Proyecto diagrama): sin BPMN ni Macroprocesos, que se siguen abriendo. */
