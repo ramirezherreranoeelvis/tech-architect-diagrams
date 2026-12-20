@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { rewrite } from './class-file-sync';
 import { parseObject } from './diagram-editor';
-import { generalUseCases, isGeneralUseCase } from './use-cases';
+import { generalUseCases, isGeneralUseCase, isSourceNode } from './use-cases';
 import { projectOf } from './tad-project';
 
 /**
@@ -173,10 +173,13 @@ export function registerUseCaseContents(refresh: () => void): vscode.Disposable 
       });
 }
 
-/** El caso (su nodo) y la carpeta de una entrada del árbol de "Casos de uso": el caso, su contenido, una carpeta o un vínculo. */
-export function useCaseHostOf(uri: vscode.Uri): { node: vscode.Uri; folders: string[] } | undefined {
+/**
+ * El caso (su nodo) y la carpeta de una entrada del árbol: el caso, su contenido, una carpeta o un vínculo. Solo los
+ * casos de uso y actores que el usuario tiene en sus carpetas (fuentes de verdad); los de "Nodos" no tienen contenido.
+ */
+export async function useCaseHostOf(uri: vscode.Uri): Promise<{ node: vscode.Uri; folders: string[] } | undefined> {
       const node = uri.with({ fragment: '' });
-      if (!isGeneralUseCase(node)) return undefined;
+      if (!await isSourceNode(node)) return undefined;
       if (!uri.fragment || /^uc[nd]:/.test(uri.fragment)) return { node, folders: [] };
       const entry = entryOf(uri);
       return entry && { node, folders: entry.folders };

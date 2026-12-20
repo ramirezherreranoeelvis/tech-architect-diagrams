@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { NEW_DIAGRAMS, typeFromFileName } from './diagram-types';
 import { findPath, openFound, resolveRoot, rootEntry, rootPath } from './folder-link';
 import { StylesDocuments } from './styles-document';
-import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderOpsOf } from './folder-drop';
+import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath } from './folder-drop';
 import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
 import { CLASS_LANGUAGES, classElements, classSource, languagesOf, pickLanguages } from './class-languages';
@@ -441,7 +441,8 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                         timer = setTimeout(() => void (async () => {
                               const current = parseObject(document.getText());
                               if (!current || typeof current['code'] !== 'string') return;
-                              const next = await syncFoldersWithDisk(current['code'], folderRoot(document.uri, current) ?? base);
+                              const root = folderRoot(document.uri, current) ?? base;
+                              const next = await syncFoldersWithDisk(current['code'], root, folderLinksOf(current, root));
                               if (next === undefined) return;
                               log.info(`[${path.posix.basename(document.uri.path)}] carpetas actualizadas con el disco (${vscode.workspace.asRelativePath(uri)})`);
                               await session.change({ kind: 'change', code: next }, true);
@@ -615,7 +616,12 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const root = folderRoot(session.document.uri, current);
             const code = typeof current['code'] === 'string' ? current['code'] : '';
             const result = await addToFolderCode(code, items, item => root ?? vscode.workspace.getWorkspaceFolder(item)?.uri);
-            log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}]`);
+            log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}] vinculado: [${Object.entries(result.links).map(([id, link]) => `${id} → ${link}`).join(', ')}]`);
+            // Las sueltas en la raíz del diagrama que no están en la raíz real: su ruta real, en el diagrama (no en el código).
+            if (Object.keys(result.links).length) {
+                  const stored = current['folderLinks'] && typeof current['folderLinks'] === 'object' ? current['folderLinks'] as Record<string, unknown> : {};
+                  await replaceDocument(session.document, { ...current, folderLinks: { ...stored, ...result.links } }, () => undefined);
+            }
             if (result.added.length) await session.change({ kind: 'change', code: result.code }, true);
             if (result.skipped.length) void vscode.window.showInformationMessage(`Ya estaba en el diagrama: ${result.skipped.join(', ')}.`);
       }
@@ -1229,7 +1235,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             // También la lista de diagramas de las carpetas, que puede haber cambiado aunque los archivos no.
             await postFolderDiagrams(session.document, session.panel);
             const base = folderRoot(session.document.uri, json) ?? realOf(vscode.Uri.joinPath(session.document.uri, '..'));
-            const result = await refreshFolder(json['code'], info.nodeId, names, base);
+            const result = await refreshFolder(json['code'], info.nodeId, names, base, folderLinksOf(json, base));
             if (!result) { void vscode.window.showInformationMessage(`No se encontró ${names.join('/')} en ${vscode.workspace.asRelativePath(base)}.`); return; }
             if (!result.added.length && !result.removed.length) { void vscode.window.showInformationMessage(`${names.at(-1)} ya está al día con el disco.`); return; }
             type Item = vscode.QuickPickItem & { name?: string; adding?: boolean };
@@ -1252,7 +1258,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const names = info.names.filter((name): name is string => typeof name === 'string');
             const base = folderRoot(session.document.uri, json) ?? vscode.workspace.getWorkspaceFolder(session.document.uri)?.uri;
             if (!base || !names.length) return;
-            const next = await compactToContent(json['code'], info.nodeId, names, base);
+            const next = await compactToContent(json['code'], info.nodeId, names, base, folderLinksOf(json, folderRoot(session.document.uri, json) ?? base));
             if (next === undefined) { void vscode.window.showInformationMessage('No hay nada que compactar: en el disco esa carpeta no tiene dentro solo otra carpeta (o no se encontró).'); return; }
             await session.change({ kind: 'change', code: next }, true);
       }
@@ -1264,7 +1270,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             if (!json || !/type\s*:\s*list/i.test(before)) return undefined;
             const base = folderRoot(document.uri, json) ?? vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
             if (!base) return undefined;
-            const filled = await fillExpandedFolders(before, code, base);
+            const filled = await fillExpandedFolders(before, code, base, folderLinksOf(json, folderRoot(document.uri, json) ?? base));
             return filled === code ? undefined : filled;
       }
 
@@ -1365,6 +1371,11 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const bases = root
                   ? [root]
                   : [document.uri.with({ path: path.posix.dirname(document.uri.path) }), ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri)];
+            // Una suelta vinculada (o algo dentro de ella): su ruta real.
+            const json = parseObject(document.getText()) ?? {};
+            const linked = linkedPath(folderLinksOf(json, root ?? realOf(vscode.Uri.joinPath(document.uri, '..'))), names);
+            const stat = linked && await vscode.workspace.fs.stat(linked).then(value => value, () => undefined);
+            if (linked && stat) { await openFound({ uri: linked, directory: (stat.type & vscode.FileType.Directory) !== 0 }, reveal); return; }
             const found = await findPath(bases, names, !!root);
             if (found) { await openFound(found, reveal); return; }
             const where = entry ? `la carpeta vinculada (${entry})` : root ? `la carpeta del proyecto (${vscode.workspace.asRelativePath(root)})` : 'la carpeta del diagrama ni en el espacio de trabajo';

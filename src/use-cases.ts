@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { NODE_SUFFIX, PROJECT_FOLDER, diagramElements, isNodeFile, projectOf, type TadProject } from './tad-project';
+import { NODE_SUFFIX, PROJECT_FOLDER, diagramElements, isNodeFile, projectOf, readCode, type TadProject } from './tad-project';
 
 /**
  * Casos de uso generales del proyecto: los que se usan en más de un lugar dejan de ser de un diagrama y "suben" a
@@ -22,6 +22,35 @@ export const GENERAL_KINDS: readonly { kind: GeneralKind; folder: string; title:
       { kind: 'actorBusiness', folder: '.business-actors', title: 'Actores de negocio', one: 'actor de negocio', icon: 'node-actor-business' },
 ];
 const GENERAL_FOLDERS = new Set(GENERAL_KINDS.map(item => item.folder));
+
+/**
+ * "Nodos" del proyecto: agrupa las cuatro carpetas de generales (casos de uso, de negocio, actores, de negocio). No se
+ * ve por defecto: se muestra desde el menú ⋯ de Proyectos. Dentro, cada uno es solo un nodo (una instancia): no es
+ * fuente de verdad ni tiene diagramas vinculados. No existe en el disco: es `.tad/.nodes`, solo para el árbol.
+ */
+export const NODES_GROUP = '.nodes';
+
+/** El grupo "Nodos" de un proyecto (por su carpeta `.tad`). */
+export const nodesGroup = (tad: vscode.Uri) => vscode.Uri.joinPath(tad, NODES_GROUP);
+
+/** Si es el grupo "Nodos" de un proyecto. */
+export function isNodesGroup(uri: vscode.Uri): boolean {
+      const parts = uri.path.split('/');
+      return !uri.fragment && parts.at(-1) === NODES_GROUP && parts.at(-2) === PROJECT_FOLDER;
+}
+
+/** Las clases de nodo que el usuario puede tener como fuente de verdad en sus carpetas (y vincularles diagramas). */
+export const SOURCE_NODE_KEYWORDS: ReadonlySet<string> = new Set(GENERAL_KINDS.map(item => item.kind));
+
+/**
+ * Si es un caso de uso, de negocio, actor o actor de negocio que el usuario creó en una carpeta suya del proyecto: es la
+ * fuente de verdad y se le vinculan diagramas. Los de "Nodos" (generales) no: son instancias.
+ */
+export async function isSourceNode(uri: vscode.Uri): Promise<boolean> {
+      if (uri.fragment || !isNodeFile(uri) || isGeneralUseCase(uri) || !uri.path.includes(`/${PROJECT_FOLDER}/`)) return false;
+      const code = await readCode(uri).then(read => read.code, () => '');
+      return SOURCE_NODE_KEYWORDS.has(diagramElements(code)[0]?.keyword ?? '');
+}
 
 /** `kind` falta en los casos de uso (los de siempre). */
 export interface UseCase { id: string; label: string; kind?: GeneralKind }

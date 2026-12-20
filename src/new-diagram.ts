@@ -55,9 +55,9 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
 
 /** Crea `<nombre>.<tipo>.tad` con la plantilla del tipo en la carpeta elegida y lo abre como diagrama. */
 async function createDiagram(type: string, target?: vscode.Uri): Promise<void> {
-      // En un caso de uso general (o una de sus carpetas): el diagrama es del caso (su fuente de verdad), vive en su
-      // carpeta interna y queda vinculado donde se creó.
-      const owner = target && useCaseHostOf(target);
+      // En un caso de uso o actor del usuario (o una de sus carpetas): el diagrama es del caso (su fuente de verdad),
+      // vive en su carpeta interna y queda vinculado donde se creó.
+      const owner = target && await useCaseHostOf(target);
       if (owner) await vscode.workspace.fs.createDirectory(ownedFolder(owner.node, owner.folders));
       const folder = owner ? ownedFolder(owner.node, owner.folders) : await targetFolder(target);
       if (!folder) { if (!inUseCases(target)) void vscode.window.showWarningMessage('Abre una carpeta para crear el diagrama.'); return; }

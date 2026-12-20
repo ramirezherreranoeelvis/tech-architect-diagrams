@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { diagramRole, instancesOf, makeSource, onDidChangeInstances, pasteInstances, sourceOf } from './diagram-instances';
 import { type ContentEntry, ownedIn, ownsLink, editContents, entryOf, entryUri, isFolderItem, itemsAt, linkPath, moved, readContents, registerUseCaseContents, renamedFolder, withFolder, withLink, without } from './use-case-contents';
-import { GENERAL_KINDS, generalFolderKind, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isUseCasesFolder, promoteUseCase, useCasesFolder, useCasesOfItem, type UseCase } from './use-cases';
+import { GENERAL_KINDS, NODES_GROUP, SOURCE_NODE_KEYWORDS, generalFolderKind, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isNodesGroup, isUseCasesFolder, nodesGroup, promoteUseCase, useCasesOfItem, type UseCase } from './use-cases';
 import { diagramsWith, linkToGeneral, useCaseIdsInDiagrams } from './use-case-links';
 import * as path from 'path';
 import { log } from './diagram-editor';
@@ -28,11 +28,17 @@ import { PROJECT_FOLDER, diagramElements, insideTad, isNodeFile, mirrorOf, proje
  * `.tad`. Un elemento de un diagrama es la Uri del diagrama con `#element:<n>`, y una parte, con
  * `#part:<n>:<m>`.
  */
+/** Si se ve "Nodos" en Proyectos (estado global y clave de contexto del menú ⋯). */
+const NODES_KEY = 'techArchitect.projects.showNodes';
+
 export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode.TreeDragAndDropController<vscode.Uri> {
       static readonly id = 'techArchitect.projects';
       static readonly filterCommand = 'techArchitect.projects.filter';
       static readonly refreshCommand = 'techArchitect.projects.refresh';
       static readonly sourcesCommand = 'techArchitect.projects.configureSources';
+      /** Menú ⋯ de Proyectos: mostrar u ocultar "Nodos" (oculto por defecto). */
+      static readonly showNodesCommand = 'techArchitect.projects.showNodes';
+      static readonly hideNodesCommand = 'techArchitect.projects.hideNodes';
 
       readonly dragMimeTypes = ['text/uri-list'];
       /** Soltar en "Casos de uso" casos de uso (o sistemas) arrastrados desde el propio árbol: suben a generales. */
@@ -54,6 +60,31 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
       private pending?: ReturnType<typeof setTimeout>;
 
       constructor(private readonly state: vscode.Memento, private readonly extensionUri: vscode.Uri) {}
+
+      /** Si se ve "Nodos" en cada proyecto (lo elige el usuario en el menú ⋯; por defecto no). */
+      private showNodes(): boolean {
+            return this.state.get<boolean>(NODES_KEY, false);
+      }
+
+      async setShowNodes(show: boolean): Promise<void> {
+            await this.state.update(NODES_KEY, show);
+            await vscode.commands.executeCommand('setContext', NODES_KEY, show);
+            this.refresh();
+      }
+
+      /**
+       * Un caso de uso, de negocio, actor o actor de negocio que el usuario tiene en una carpeta suya del proyecto: la
+       * fuente de verdad, a la que se vinculan diagramas (se despliega como carpeta). Los de "Nodos" no lo son.
+       */
+      private sourceNode(uri: vscode.Uri): boolean {
+            return !uri.fragment && isNodeFile(uri) && insideTad(uri) && !isGeneralUseCase(uri)
+                  && SOURCE_NODE_KEYWORDS.has(this.elements.get(uri.toString())?.[0]?.keyword ?? '');
+      }
+
+      /** El id del caso de un nodo fuente de verdad (el de su elemento). */
+      private sourceNodeId(uri: vscode.Uri): string {
+            return this.elements.get(uri.toString())?.[0]?.id ?? path.posix.basename(uri.path).replace(/\.uml\.tad$/i, '');
+      }
 
       /** Ícono del explorador web (media/tree): `project`, `diagram`, `element-<figura>`, `node-<figura>`, `part-<tipo>`. */
       /** Fuente de verdad (ícono verde) o instancia (ícono ámbar) de un diagrama copiado con Ctrl+C / Ctrl+V. */
@@ -82,6 +113,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             const contents = [SOURCE_FILE, `${PROJECT_FOLDER}/**/*.tad`]
                   .map(pattern => vscode.workspace.createFileSystemWatcher(`**/${pattern}`, true, false, true));
             const tree = vscode.window.createTreeView(ProjectsView.id, { treeDataProvider: view, dragAndDropController: view, showCollapseAll: true, canSelectMany: true });
+            void vscode.commands.executeCommand('setContext', NODES_KEY, view.showNodes());
             projects = { view, tree };
             context.subscriptions.push(
                   tree,
@@ -94,6 +126,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   vscode.commands.registerCommand(ProjectsView.refreshCommand, () => view.refresh()),
                   vscode.commands.registerCommand(ProjectsView.filterCommand, () => view.chooseFilter()),
                   vscode.commands.registerCommand(ProjectsView.sourcesCommand, (uri?: vscode.Uri) => view.configureSources(uri)),
+                  vscode.commands.registerCommand(ProjectsView.showNodesCommand, () => view.setShowNodes(true)),
+                  vscode.commands.registerCommand(ProjectsView.hideNodesCommand, () => view.setShowNodes(false)),
                   registerUseCaseContents(() => view.refresh()),
                   onDidChangeInstances(() => view.refreshSoon()),
                   // Ctrl+C / Ctrl+V: la copia es una instancia del diagrama copiado (que queda como fuente de verdad).
@@ -107,8 +141,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   vscode.commands.registerCommand('techArchitect.projects.paste', async (uri?: vscode.Uri) => {
                         const target = uri ?? selectedInProjects()[0];
                         if (!target || !copiedDiagrams.length) return;
-                        if (/^uc|ucn:|ucd:|ucr:/.test(target.fragment) || isUseCasesFolder(target) || isGeneralUseCase(target)) {
-                              void vscode.window.showInformationMessage('Las instancias se pegan en una carpeta del proyecto, no en "Casos de uso".');
+                        if (/^uc|ucn:|ucd:|ucr:/.test(target.fragment) || isNodesGroup(target) || isUseCasesFolder(target) || isGeneralUseCase(target)) {
+                              void vscode.window.showInformationMessage('Las instancias se pegan en una carpeta del proyecto, no en "Nodos".');
                               return;
                         }
                         const created = await pasteInstances(copiedDiagrams, target);
@@ -140,7 +174,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
 
       /** Dónde está una entrada de un caso de uso general: el caso y la carpeta (vacía: su raíz); un vínculo, en la suya. */
       private useCaseHost(uri: vscode.Uri): { node: vscode.Uri; folders: string[] } | undefined {
-            if (!uri.fragment && isGeneralUseCase(uri)) return { node: uri, folders: [] };
+            if (this.sourceNode(uri)) return { node: uri, folders: [] };
             if (/^uc[ndr]:/.test(uri.fragment)) return { node: uri.with({ fragment: '' }), folders: [] };
             const entry = entryOf(uri);
             return entry && { node: entry.node, folders: entry.folders };
@@ -150,16 +184,16 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
       private readonly missingLinks = new Set<string>();
       /** Vínculos a diagramas que viven en su caso de uso (se crearon ahí). */
       private readonly ownedLinks = new Set<string>();
-      /** Casos generales con contenido (diagramas vinculados, carpetas): se ven como carpeta. Sin él, solo el caso. */
+      /** Casos de uso y actores fuente de verdad con contenido (diagramas vinculados, carpetas): se ven como carpeta. Sin él, solo el caso. */
       private readonly useCaseFolderMode = new Set<string>();
-      /** Casos generales que no están en ningún diagrama (sin contenido): no se despliegan. */
+      /** Casos de uso y actores fuente de verdad que no están en ningún diagrama (sin contenido): no se despliegan. */
       private readonly useCaseUnused = new Set<string>();
       /** Las relaciones mostradas (`ucr:`): su texto y el diagrama donde están. */
       private readonly relationItems = new Map<string, { label: string; description: string; diagram?: vscode.Uri }>();
 
       /** Lo que se ve al desplegar un caso: los diagramas de casos de uso que lo tienen y sus relaciones en ellos. */
       private async useCaseUsage(node: vscode.Uri): Promise<vscode.Uri[]> {
-            const id = generalUseCaseId(node) ?? '';
+            const id = generalUseCaseId(node) ?? this.sourceNodeId(node);
             const found: vscode.Uri[] = [];
             const project = await projectOf(node);
             if (project) this.useCaseProjects.set(node.toString(), project.root);
@@ -251,9 +285,9 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   const element = this.elements.get(node.toString())?.[0];
                   const item = new vscode.TreeItem(element?.label ?? element?.id ?? path.posix.basename(node.path), vscode.TreeItemCollapsibleState.Collapsed);
                   item.id = uri.toString();
-                  const general = generalFolderKind(node.with({ path: path.posix.dirname(node.path) }));
+                  const general = GENERAL_KINDS.find(kind => kind.kind === element?.keyword);
                   item.description = `${general?.one ?? 'caso de uso'} · fuente de verdad`;
-                  item.tooltip = 'El elemento general: lo que cambies aquí llega a todos los diagramas que lo tienen.';
+                  item.tooltip = 'La fuente de verdad: el caso de uso o actor de tu carpeta, con los diagramas que le vinculas.';
                   item.iconPath = this.icon(general?.icon ?? 'node-usecase');
                   item.contextValue = 'uc-node';
                   item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [node, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
@@ -335,13 +369,23 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             const entry = entryOf(uri);
             if (entry) return this.useCaseEntryItem(uri, entry);
             if (uri.fragment) return this.elementItem(uri);
-            // "Casos de uso" del proyecto: una abstracción (no se borra); dentro, los casos de uso generales.
+            // "Nodos" del proyecto (si el usuario lo muestra): actores y casos de uso, de negocio o no, como nodos.
+            if (isNodesGroup(uri)) {
+                  const item = new vscode.TreeItem('Nodos', vscode.TreeItemCollapsibleState.Collapsed);
+                  item.id = `nodes:${uri.toString()}`;
+                  item.description = 'actores y casos de uso';
+                  item.tooltip = 'Los actores y casos de uso (de negocio o no) de los diagramas del proyecto, solo como nodos (instancias): no son fuente de verdad ni tienen diagramas vinculados. Para eso, crea el caso de uso o el actor en una carpeta tuya. Se oculta desde el menú ⋯ de Proyectos.';
+                  item.iconPath = new vscode.ThemeIcon('symbol-namespace');
+                  item.contextValue = 'general-nodes';
+                  return item;
+            }
+            // Una carpeta de "Nodos" (casos de uso, de negocio, actores…): una abstracción (no se borra); dentro, sus nodos.
             const general = generalFolderKind(uri);
             if (general) {
                   const item = new vscode.TreeItem(general.title, vscode.TreeItemCollapsibleState.Collapsed);
                   item.id = `use-cases:${uri.toString()}`;
                   item.description = 'del proyecto';
-                  item.tooltip = `${general.title} del proyecto: los de los diagramas de casos de uso llegan aquí al guardar (o arrastrándolos), y de aquí se arrastran a los diagramas.`;
+                  item.tooltip = `${general.title} del proyecto: los de los diagramas de casos de uso llegan aquí al guardar (o arrastrándolos), y de aquí se arrastran a los diagramas. Son nodos (instancias), no fuentes de verdad.`;
                   item.iconPath = this.icon(general.icon);
                   item.contextValue = 'use-cases';
                   return item;
@@ -373,13 +417,24 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                         const element = elements?.[0];
                         item.label = name.slice(0, -'.uml.tad'.length);
                         item.description = element?.keyword ?? 'nodo UML';
-                        // Un caso de uso general: su nombre, y su id al lado.
+                        // Un nodo de "Nodos": solo el nodo (una instancia), su nombre y su id al lado; nada que desplegar.
                         if (isGeneralUseCase(uri)) {
-                              // Como una carpeta: sus carpetas y diagramas vinculados; el clic abre el caso y la despliega.
+                              const general = generalFolderKind(uri.with({ path: path.posix.dirname(uri.path) }));
                               if (element) { item.label = element.label ?? element.id; item.description = element.id; }
+                              item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+                              item.iconPath = this.icon(general?.icon ?? 'node-usecase');
+                              item.tooltip = `${item.tooltip}\n${general?.one ?? 'Caso de uso'} del proyecto, como nodo (instancia): no es fuente de verdad ni tiene diagramas vinculados.`;
+                              item.contextValue = 'diagram uml-node general-node';
+                              item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [uri, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
+                              return item;
+                        }
+                        // Un caso de uso o actor del usuario (fuente de verdad): su nombre, y su id al lado.
+                        if (this.sourceNode(uri)) {
+                              // Como una carpeta: sus carpetas y diagramas vinculados; el clic abre el caso y la despliega.
+                              if (element) { item.label = element.label ?? element.id; item.description = `${element.id} · fuente de verdad`; }
                               item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
                               if (!this.useCaseFolderMode.has(uri.toString())) {
-                                    item.iconPath = this.icon(generalFolderKind(uri.with({ path: path.posix.dirname(uri.path) }))?.icon ?? 'node-usecase');
+                                    item.iconPath = this.icon(GENERAL_KINDS.find(kind => kind.kind === element?.keyword)?.icon ?? 'node-usecase');
                                     if (this.useCaseUnused.has(uri.toString())) item.collapsibleState = vscode.TreeItemCollapsibleState.None;
                                     item.tooltip = `${item.tooltip}\nAl desplegarlo: los diagramas donde está y sus relaciones.`;
                               } else item.iconPath = new vscode.ThemeIcon('folder');
@@ -444,11 +499,21 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             if (entry) return entry.diagram === undefined ? this.useCaseChildren(entry.node, entry.folders) : [];
             if (parent.fragment === 'ucn:') return this.useCaseUsage(parent.with({ fragment: '' }));
             if (/^uc[dr]:/.test(parent.fragment)) return [];
-            if (!parent.fragment && isGeneralUseCase(parent)) {
+            // "Nodos": sus cuatro carpetas (casos de uso, de negocio, actores, de negocio).
+            if (isNodesGroup(parent)) {
+                  const tad = parent.with({ path: path.posix.dirname(parent.path) });
+                  const folders = GENERAL_KINDS.map(kind => vscode.Uri.joinPath(tad, kind.folder));
+                  folders.forEach(folder => this.kinds.set(folder.toString(), vscode.FileType.Directory));
+                  return folders;
+            }
+            if (!parent.fragment && isNodeFile(parent) && insideTad(parent) && !isGeneralUseCase(parent)) {
                   if (!this.elements.has(parent.toString())) this.elements.set(parent.toString(), diagramElements((await readCode(parent)).code));
-                  // Solo el caso: dónde está y sus relaciones. Como carpeta: el caso (que se despliega igual) y lo vinculado.
-                  if (!this.useCaseFolderMode.has(parent.toString())) return this.useCaseUsage(parent);
-                  return [parent.with({ fragment: 'ucn:' }), ...await this.useCaseChildren(parent, [])];
+                  // Un caso de uso o actor fuente de verdad. Solo el caso: dónde está y sus relaciones. Como carpeta: el
+                  // caso (que se despliega igual) y lo vinculado.
+                  if (this.sourceNode(parent)) {
+                        if (!this.useCaseFolderMode.has(parent.toString())) return this.useCaseUsage(parent);
+                        return [parent.with({ fragment: 'ucn:' }), ...await this.useCaseChildren(parent, [])];
+                  }
             }
             if (parent.fragment) {
                   const element = this.elements.get(parent.with({ fragment: '' }).toString())?.[Number(parent.fragment.split(':')[1])];
@@ -490,22 +555,22 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   for (const [name, type] of entries) {
                         const uri = vscode.Uri.joinPath(mirror, name);
                         const folder = (type & vscode.FileType.Directory) !== 0;
-                        if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || GENERAL_KINDS.some(item => item.folder === name) || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
+                        if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || name === NODES_GROUP || GENERAL_KINDS.some(item => item.folder === name) || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
                         listed.push({ uri, name, folder });
                   }
-                  // En la carpeta del proyecto, siempre su "Casos de uso" (aunque aún no tenga ninguno).
-                  if (atTop) for (const { kind, folder } of GENERAL_KINDS) listed.push({ uri: useCasesFolder(project, kind), name: folder, folder: true });
+                  // En la carpeta del proyecto, "Nodos" (actores y casos de uso), solo si el usuario lo muestra (menú ⋯).
+                  if (atTop && this.showNodes()) listed.push({ uri: nodesGroup(project.tad), name: NODES_GROUP, folder: true });
             }
             let usedIds: Set<string> | undefined;
             for (const child of listed) {
                   this.kinds.set(child.uri.toString(), child.folder ? vscode.FileType.Directory : vscode.FileType.File);
                   if (child.folder && !insideTad(child.uri)) await this.noteProject(child.uri);
                   if (!child.folder && insideTad(child.uri)) this.elements.set(child.uri.toString(), diagramElements((await readCode(child.uri)).code));
-                  if (!child.folder && isGeneralUseCase(child.uri)) {
+                  if (!child.folder && this.sourceNode(child.uri)) {
                         if ((await readContents(child.uri)).length) this.useCaseFolderMode.add(child.uri.toString()); else this.useCaseFolderMode.delete(child.uri.toString());
                         // Sin lugar en ningún diagrama (ni relaciones) y sin contenido: nada que desplegar.
                         usedIds ??= await useCaseIdsInDiagrams(child.uri).catch(() => undefined);
-                        const unused = !this.useCaseFolderMode.has(child.uri.toString()) && !!usedIds && !usedIds.has(generalUseCaseId(child.uri) ?? '');
+                        const unused = !this.useCaseFolderMode.has(child.uri.toString()) && !!usedIds && !usedIds.has(this.sourceNodeId(child.uri));
                         if (unused) this.useCaseUnused.add(child.uri.toString()); else this.useCaseUnused.delete(child.uri.toString());
                   }
             }
@@ -547,6 +612,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   if (kind === 'part' && isNodeFile(uri)) return uri.with({ fragment: '' });
                   return kind === 'part' ? uri.with({ fragment: `element:${first}` }) : uri.with({ fragment: '' });
             }
+            if (isUseCasesFolder(uri)) return nodesGroup(vscode.Uri.joinPath(uri, '..'));
             let parent = vscode.Uri.joinPath(uri, '..');
             if (insideTad(parent)) {
                   const real = realOf(parent);

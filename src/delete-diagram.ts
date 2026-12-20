@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { log } from './diagram-editor';
 import { diagramsDeleted } from './diagram-instances';
 import { ownedFolder } from './use-case-contents';
-import { isGeneralUseCase, isUseCasesFolder } from './use-cases';
+import { isGeneralUseCase, isSourceNode, isUseCasesFolder } from './use-cases';
 import { useCaseFileDeleted, useCasesOf } from './use-case-links';
 import { askRemoveFromDiagrams, classOfFile } from './class-file-sync';
 import * as path from 'node:path';
@@ -48,7 +48,7 @@ async function deleteDiagram(diagram: vscode.Uri): Promise<void> {
             await trash(diagram);
             if (answer === remove) await trash(sql);
       } else {
-            const owned = isGeneralUseCase(diagram) ? ownedFolder(diagram) : undefined;
+            const owned = isGeneralUseCase(diagram) || await isSourceNode(diagram) ? ownedFolder(diagram) : undefined;
             const ownedCount = owned ? (await vscode.workspace.findFiles(new vscode.RelativePattern(owned, '**/*.{tad,tadiagram}'))).length : 0;
             const answer = await vscode.window.showWarningMessage(`¿Eliminar ${name}?`, { modal: true, detail: ownedCount ? `Se moverá a la papelera, con ${ownedCount === 1 ? 'el diagrama que vive' : `los ${ownedCount} diagramas que viven`} en este caso de uso.` : 'Se moverá a la papelera.' }, 'Eliminar');
             if (answer !== 'Eliminar') return;

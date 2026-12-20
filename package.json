@@ -2,12 +2,12 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.99",
+  "version": "0.0.104",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/ramirezherreranoeelvis/tech-architect-diagrams"
@@ -230,6 +230,16 @@
         "title": "Mostrar proyectos y vistas",
         "category": "TechArchitect",
         "icon": "$(layout-sidebar-left)"
+      },
+      {
+        "command": "techArchitect.projects.showNodes",
+        "title": "Mostrar nodos (actores y casos de uso)",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.hideNodes",
+        "title": "Ocultar nodos (actores y casos de uso)",
+        "category": "TechArchitect"
       },
       {
         "command": "techArchitect.projects.filter",
@@ -861,18 +871,28 @@
           "command": "techArchitect.projects.filter",
           "when": "view == techArchitect.projects",
           "group": "2_view@1"
+        },
+        {
+          "command": "techArchitect.projects.showNodes",
+          "when": "view == techArchitect.projects && !techArchitect.projects.showNodes",
+          "group": "2_view@2"
+        },
+        {
+          "command": "techArchitect.projects.hideNodes",
+          "when": "view == techArchitect.projects && techArchitect.projects.showNodes",
+          "group": "2_view@2"
         }
       ],
       "view/item/context": [
         {
           "submenu": "techArchitect.menu.newDiagram",
           "group": "1_new@2",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-link|uc-node|uc-derived|uc-relation|use-cases)$/)"
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-link|uc-node|uc-derived|uc-relation|use-cases|general-nodes)$|general-node/)"
         },
         {
           "submenu": "techArchitect.menu.project",
           "group": "1_new@1",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)|use-case-general/)"
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)|use-case-general|general-node/)"
         },
         {
           "command": "techArchitect.diagram.showSource",
@@ -901,27 +921,27 @@
         },
         {
           "command": "techArchitect.projects.revealInExplorer",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "4_reveal@1"
         },
         {
           "command": "techArchitect.projects.revealInOS",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "4_reveal@2"
         },
         {
           "command": "techArchitect.projects.copyPath",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "5_copy@1"
         },
         {
           "command": "techArchitect.projects.copyRelativePath",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "5_copy@2"
         },
         {
           "command": "techArchitect.projects.filter",
-          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "9_filter@1"
         },
         {
@@ -936,7 +956,7 @@
         },
         {
           "command": "techArchitect.projects.addToDiagram",
-          "when": "view == techArchitect.projects && !(viewItem =~ /^diagram/) && !(viewItem =~ /^(uc-|use-cases)/)",
+          "when": "view == techArchitect.projects && !(viewItem =~ /^diagram/) && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "2_open@4"
         },
         {
@@ -976,12 +996,12 @@
         },
         {
           "command": "techArchitect.projects.copy",
-          "when": "view == techArchitect.projects && viewItem =~ /^diagram/ && !(viewItem =~ /use-case-general/)",
+          "when": "view == techArchitect.projects && viewItem =~ /^diagram/ && !(viewItem =~ /use-case-general|general-node/)",
           "group": "3_instance@1"
         },
         {
           "command": "techArchitect.projects.paste",
-          "when": "view == techArchitect.projects && techArchitect.projects.canPaste && !(viewItem =~ /^(uc-|use-cases)|use-case-general/) && viewItem != element && viewItem != part",
+          "when": "view == techArchitect.projects && techArchitect.projects.canPaste && !(viewItem =~ /^(uc-|use-cases|general-nodes)|use-case-general|general-node/) && viewItem != element && viewItem != part",
           "group": "3_instance@2"
         },
         {
