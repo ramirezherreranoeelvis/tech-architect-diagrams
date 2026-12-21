@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { classFileIndex } from './member-sync';
-import { codeScope } from './code-files';
+import { codeScope, readCodeFile } from './code-files';
 import { languageOfFile } from './code-types';
 import { DIAGRAM_EXTENSION } from './diagram-types';
-import { mirrorOf, projectOf } from './tad-project';
+import { classFilesFor } from './class-paths';
+import { diagramElements, isNodeFile, mirrorOf, projectOf, readCode } from './tad-project';
 import { FLOW_LANGUAGES, FlowIndex, callTree, communicationCode, memberText, methodKey, methodLabel, previewOf, sequenceCode, type CallNode, type FlowLanguage, type FlowMethod, type FlowSource, type SequenceOptions } from './call-flow';
 
 /**
@@ -30,7 +31,20 @@ async function projectSources(near: vscode.Uri, languages?: readonly string[]): 
             const language = languageOfFile(uri.path);
             return !!language && FLOW_LANGUAGES.includes(language as FlowLanguage) && (!languages?.length || languages.includes(language)) && inScope(uri);
       };
-      const uris = [...index.values()].flat().filter(wanted).slice(0, 6000);
+      // Sin carpetas ocultas (`.claude`, `.angular`…: copias o salidas del proyecto, no su código), y primero lo más
+      // cercano al archivo de partida, que nunca queda fuera del límite.
+      const hidden = (uri: vscode.Uri) => {
+            const root = vscode.workspace.getWorkspaceFolder(uri)?.uri.path ?? '';
+            return uri.path.slice(root.length).split('/').slice(0, -1).some(part => part.startsWith('.'));
+      };
+      const nearFolder = near.path.slice(0, near.path.lastIndexOf('/') + 1).toLowerCase();
+      const distance = (uri: vscode.Uri) => {
+            const a = nearFolder.split('/'), b = uri.path.toLowerCase().split('/');
+            let same = 0; while (same < a.length && same < b.length && a[same] === b[same]) same++;
+            return a.length - same + b.length - same;
+      };
+      const uris = [...index.values()].flat().filter(uri => wanted(uri) && !hidden(uri)).sort((a, b) => distance(a) - distance(b)).slice(0, 6000);
+      if (FLOW_LANGUAGES.includes(languageOfFile(near.path) as FlowLanguage) && !uris.some(uri => uri.toString() === near.toString())) uris.unshift(near);
       const open = new Map(vscode.workspace.textDocuments.filter(document => document.isDirty).map(document => [document.uri.toString(), document.getText()]));
       const out: FlowSource[] = [];
       for (let i = 0; i < uris.length; i += 32) {
@@ -125,7 +139,31 @@ async function sequenceFromEditor(open: (uri: vscode.Uri) => Promise<void>): Pro
 }
 
 export function registerSequenceFromMethod(open: (uri: vscode.Uri) => Promise<void>): vscode.Disposable {
-      return vscode.commands.registerCommand('techArchitect.code.sequenceFromMethod', () => sequenceFromEditor(open));
+      return vscode.Disposable.from(
+            vscode.commands.registerCommand('techArchitect.code.sequenceFromMethod', () => sequenceFromEditor(open)),
+            vscode.commands.registerCommand('techArchitect.node.sequenceFromMethod', (arg?: unknown) => sequenceFromNode(arg, 'sequence', open)),
+            vscode.commands.registerCommand('techArchitect.node.communicationFromMethod', (arg?: unknown) => sequenceFromNode(arg, 'communication', open)),
+      );
+}
+
+/** Desde un nodo de clase (`<Clase>.uml.tad`, en Proyectos o el explorador): el mismo panel, con sus métodos. */
+async function sequenceFromNode(arg: unknown, diagram: DiagramKind, open: (uri: vscode.Uri) => Promise<void>): Promise<void> {
+      const uri = arg instanceof vscode.Uri ? arg : (arg as { resourceUri?: vscode.Uri } | undefined)?.resourceUri;
+      if (!uri) return;
+      // Un archivo de código: sus clases (el panel elige entre sus métodos).
+      if (!isNodeFile(uri)) {
+            const types = languageOfFile(uri.path) ? await readCodeFile(uri) : [];
+            if (!types.length) { void vscode.window.showInformationMessage('No encontré una clase en este archivo.'); return; }
+            const project = await projectOf(uri);
+            await sequenceFromClass({ names: types.map(type => type.name), near: uri, folder: project ? mirrorOf(project, vscode.Uri.joinPath(uri, '..')) : undefined, diagram }, open);
+            return;
+      }
+      const element = diagramElements((await readCode(uri)).code)[0];
+      if (!element || /^(?:actor|usecase|component|object)$/i.test(element.keyword)) {
+            void vscode.window.showInformationMessage('Este nodo no es una clase.');
+            return;
+      }
+      await sequenceFromClass({ names: [element.id, ...(element.label ? [element.label] : [])], near: uri, folder: vscode.Uri.joinPath(uri, '..'), diagram }, open);
 }
 
 // ─── Panel ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -274,7 +312,16 @@ class SequencePanel {
                   if (target && !target.path.toLowerCase().endsWith(suffix)) target = target.with({ path: target.path.replace(/(\.(?:sequence|communication))?(\.tad)?$/i, suffix) });
             }
             if (!target) return;
-            await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(`${JSON.stringify({ code }, null, 2)}\n`));
+            // Dónde está cada clase del diagrama (ya se sabe: se leyó de ahí), para abrirla sin buscarla (ver class-paths.ts).
+            const files = new Map<string, vscode.Uri>();
+            for (const element of diagramElements(code)) {
+                  for (const name of [element.type, element.label, element.id]) {
+                        const type = name ? this.index.types.get(name) : undefined;
+                        if (type && !type.module) { files.set(type.name, vscode.Uri.parse(type.source.file)); break; }
+                  }
+            }
+            const classFiles = classFilesFor(target, files);
+            await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(`${JSON.stringify({ ...(Object.keys(classFiles).length ? { classFiles } : {}), code }, null, 2)}\n`));
             void vscode.window.showInformationMessage(`Se creó ${path.posix.basename(target.path)}.`);
             this.panel.dispose();
             await this.open(target);

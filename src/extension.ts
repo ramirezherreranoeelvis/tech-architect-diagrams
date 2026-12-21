@@ -12,6 +12,7 @@ import { registerMethodLinkSync } from './method-links';
 import { registerClassFileIndex } from './member-sync';
 import { registerTypeSync } from './type-links';
 import { registerClassFileSync } from './class-file-sync';
+import { registerLinkFollow } from './link-follow';
 import { registerUseCaseLinks } from './use-case-links';
 import { registerSequenceFromMethod } from './sequence-from-method';
 import { openDiagramAt } from './diagram-editor';
@@ -27,6 +28,7 @@ export function activate(context: vscode.ExtensionContext): void {
             registerClassFileIndex(),
             registerTypeSync(),
             registerClassFileSync(),
+            registerLinkFollow(),
             registerUseCaseLinks(),
             // Clic derecho en un método del código → "Crear secuencia desde este método".
             registerSequenceFromMethod(openDiagramAt),

@@ -5,6 +5,7 @@ import type { DiagramElement } from './tad-project';
 import { readJavaType } from './java-members';
 import { codeScope, findCodeTypes } from './code-files';
 import { languageOfFile } from './code-types';
+import { storedClassFile } from './class-paths';
 
 /**
  * "Sincronización" del menú de un elemento UML con atributos y métodos (clase, interfaz, boundary, control,
@@ -102,6 +103,10 @@ export function classNames(element: DiagramElement): string[] {
  */
 export async function findClassFile(names: string[], near: vscode.Uri, languages: readonly string[], silent = false): Promise<{ uri: vscode.Uri; language: ClassLanguage } | undefined> {
       const accepted = CLASS_LANGUAGES.filter(language => languages.includes(language.id));
+      // Guardada en el diagrama al crearlo (ver class-paths.ts): directo, sin buscar.
+      const stored = await storedClassFile(near, names).catch(() => undefined);
+      const storedLanguage = stored && CLASS_LANGUAGES.find(language => language.id === languageOfFile(stored.path));
+      if (stored && storedLanguage) return { uri: stored, language: storedLanguage };
       const files = [...new Set(accepted.flatMap(language => names.map(name => language.file(name))))];
       if (!files.length) return undefined;
       // Del índice de archivos de código (por nombre de archivo): al instante, sin recorrer el proyecto cada vez.

@@ -55,7 +55,13 @@ export interface FlowType {
 
 export type FlowStep =
       | { kind: 'call'; target: string; method: string; args: string; argc: number; create?: boolean; result?: string }
-      | { kind: 'block'; type: 'alt' | 'opt' | 'loop'; branches: { cond: string; steps: FlowStep[] }[] };
+      | { kind: 'block'; type: 'alt' | 'opt' | 'loop'; branches: { cond: string; steps: FlowStep[] }[] }
+      /**
+       * Lo que hay dentro de una función pasada como argumento (`tap(res => …)`, `then(…)`, `subscribe(…)`, `onClick`…):
+       * no lo ejecuta el método que se lee, sino quien la recibe. `deferred`: se sabe que es más tarde (al emitir, al
+       * resolver, en un evento…): sus llamadas son asíncronas (`->>`).
+       */
+      | { kind: 'block'; type: 'callback'; deferred: boolean; branches: { cond: string; steps: FlowStep[] }[] };
 
 // ─── Texto ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -204,6 +210,29 @@ const ITERATE = new Set(['forEach', 'for_each', 'each', 'map', 'flatMap', 'flat_
 const NOISE = new Set(['clone', 'to_string', 'toString', 'ToString', 'equals', 'Equals', 'hashCode', 'GetHashCode', 'hash', 'eq', 'ne', 'fmt', 'into', 'as_ref', 'as_mut',
       'borrow', 'borrow_mut', 'to_owned', 'copy', 'compareTo', 'CompareTo', 'getClass', 'GetType', 'component1', 'component2', 'valueOf', 'name', 'ordinal', 'values',
       'toJSON', 'then', 'catch', 'finally', 'subscribe', 'pipe', 'default', 'iter', 'iter_mut', 'len', 'is_empty', 'isEmpty', 'size', 'length', 'Count', 'stream']);
+/**
+ * Funciones y métodos que guardan la función que reciben y la ejecutan más tarde, y cuándo (para la condición del
+ * marco). Lo que no está aquí y recibe una función se dibuja igual, como callback, sin saber cuándo se ejecuta.
+ */
+const DEFERRED: Record<string, string> = {
+      // RxJS (Angular), Reactor (Java), Flow (Kotlin): al emitir.
+      subscribe: 'al emitir', tap: 'al emitir', switchMap: 'al emitir', mergeMap: 'al emitir', concatMap: 'al emitir', exhaustMap: 'al emitir',
+      flatMap: 'al emitir', doOnNext: 'al emitir', doOnSuccess: 'al emitir', collect: 'al emitir', onEach: 'al emitir', finalize: 'al terminar',
+      catchError: 'si falla', doOnError: 'si falla', onErrorResume: 'si falla', retryWhen: 'si falla',
+      // Promesas, futuros y tareas.
+      then: 'al resolver', catch: 'si falla', finally: 'al terminar', thenApply: 'al resolver', thenAccept: 'al resolver', thenCompose: 'al resolver',
+      thenRun: 'al resolver', whenComplete: 'al terminar', exceptionally: 'si falla', handle: 'al terminar', ContinueWith: 'al terminar',
+      // Tiempo, eventos, hilos y corrutinas.
+      setTimeout: 'tras el tiempo', setInterval: 'cada intervalo', requestAnimationFrame: 'en el siguiente cuadro', queueMicrotask: 'después',
+      addEventListener: 'al ocurrir el evento', on: 'al ocurrir el evento', once: 'al ocurrir el evento',
+      submit: 'en otro hilo', execute: 'en otro hilo', runAsync: 'en otro hilo', supplyAsync: 'en otro hilo', Run: 'en otro hilo', StartNew: 'en otro hilo',
+      launch: 'en una corrutina', async: 'en una corrutina',
+      // React y Angular: efectos.
+      useEffect: 'tras renderizar', useLayoutEffect: 'tras renderizar', effect: 'al cambiar sus señales',
+};
+/** Tipos cuyos `map`, `filter`, `forEach`… se ejecutan más tarde (al emitir), no en un bucle ahora. */
+const DEFERRED_TYPE = /^(?:Observable|Subject|BehaviorSubject|ReplaySubject|Promise|Future|CompletableFuture|CompletionStage|Mono|Flux|Flow|StateFlow|SharedFlow|Single|Maybe|Task|ValueTask|Deferred|EventEmitter)\b/;
+
 const KEYWORDS = new Set(['if', 'else', 'for', 'foreach', 'while', 'do', 'switch', 'case', 'default', 'return', 'throw', 'throws', 'try', 'catch', 'finally', 'new', 'await',
       'yield', 'typeof', 'instanceof', 'is', 'as', 'in', 'of', 'not', 'and', 'or', 'async', 'fun', 'function', 'fn', 'func', 'move', 'ref', 'out', 'when', 'match', 'loop',
       'var', 'val', 'let', 'const', 'final', 'static', 'public', 'private', 'protected', 'internal', 'null', 'true', 'false', 'nil', 'None', 'Some', 'Ok', 'Err', 'go', 'defer',
@@ -546,6 +575,9 @@ class SourceParser {
                         if (/^companion\s+object\b/.test(head)) { this.members(type, statement.block, true); continue; }
                         if (/(?:^|\s)(?:class|interface|enum|record|object|struct|trait)\s+[A-Za-z_$]/.test(head) || /^(?:init|static)?$/.test(head)) continue;
                         if (!head.includes('(')) { this.field(type, start, statement.head.end); continue; }
+                        // TypeScript y JavaScript: `evtGuardar = async (x: X): Promise<void> => { … }` es un método.
+                        const arrowMethod = this.arrowMethod(type, start, statement.head.end, statement.block, statics);
+                        if (arrowMethod) { type.methods.push(arrowMethod); continue; }
                         const method = this.method(type, start, statement.head.end, statement.block, statics);
                         if (method) { type.methods.push(method); if (method.isConstructor) constructors.push(method); }
                         continue;
@@ -554,6 +586,9 @@ class SourceParser {
                   const end = statement.end;
                   const text = m.slice(start, end).trim();
                   if (!text || /^(?:use|import|case)\b/.test(text)) continue;
+                  // `evtVolver = (): void => this.router.navigate(…)`: un método de una expresión (TypeScript y JavaScript).
+                  const arrowExpression = this.arrowMethod(type, start, end, undefined, statics);
+                  if (arrowExpression) { type.methods.push(arrowExpression); continue; }
                   // Un método sin cuerpo (interfaz, abstracto) o de una expresión (`=> x` en C#, `= x` en Kotlin).
                   const paren = this.topIndex(start, end, '(');
                   const assign = this.topIndex(start, end, '=');
@@ -577,6 +612,35 @@ class SourceParser {
                         type.fields.set(match[1], type_);
                   }
             }
+      }
+
+      /**
+       * Un atributo que es una función flecha (TypeScript, JavaScript): `[modificadores] nombre[: T] = [async] (params)[: R] =>`
+       * seguido de un bloque (`block`) o de una expresión (hasta `end`). Si no lo es, `undefined`.
+       */
+      private arrowMethod(type: FlowType, start: number, end: number, block: Range | undefined, statics: boolean): FlowMethod | undefined {
+            if (this.language !== 'typescript' && this.language !== 'javascript') return undefined;
+            const m = this.m;
+            const head = /^((?:(?:public|private|protected|readonly|static|override|declare|accessor)\s+)*)(#?[A-Za-z_$][\w$]*)\s*[!?]?\s*(?::[^=]*?)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?\(/.exec(m.slice(start, end));
+            if (!head) return undefined;
+            const paren = start + head[0].length - 1;
+            const close = matchClose(m, paren, end);
+            if (close < 0 || close >= end) return undefined;
+            const arrow = m.indexOf('=>', close + 1);
+            if (arrow < 0 || arrow > end || !/^\s*(?::[\s\S]*)?$/.test(m.slice(close + 1, arrow))) return undefined;
+            const returns = /^\s*:\s*([\s\S]+?)\s*$/.exec(m.slice(close + 1, arrow))?.[1];
+            const words = head[1].split(/\s+/).filter(Boolean);
+            const name = head[2];
+            if (!block && !m.slice(arrow + 2, end).trim()) return undefined;
+            // Leído como una sola sentencia (`= () => { … };`): su cuerpo es el bloque tras `=>`.
+            const brace = block ? -1 : m.slice(arrow + 2, end).search(/\S/) + arrow + 2;
+            if (!block && m[brace] === '{') block = { start: brace + 1, end: matchClose(m, brace, end) };
+            const expression = block ? undefined : { start: arrow + 2, end };
+            return {
+                  name, owner: type.name, params: this.params(paren + 1, close), returns: cleanTypeText(returns),
+                  visibility: visibilityOf(words, name), isStatic: statics || words.includes('static'), isConstructor: false,
+                  body: block, expression, source: this.source, at: start,
+            };
       }
 
       /** La posición del primer `c` de primer nivel entre start y end (o -1). */
@@ -1377,16 +1441,54 @@ class Walker {
                   const value = element ?? (param && this.untyped() ? this.index.guess(param[1].replace(/s$/, '')) : undefined);
                   if (param && value) this.locals.set(param[1], value);
             }
-            const inner = [...this.expr(args.start, args.end), ...(lambda ? this.lambda(lambda.start, lambda.end) : [])];
+            // Los argumentos que son funciones (y la lambda final de Kotlin o Java): su código lo ejecuta quien la recibe.
+            const plain: FlowStep[] = [], callback: FlowStep[] = [];
+            for (const arg of this.topArgs(args)) (this.isFunction(arg) ? callback : plain).push(...this.expr(arg.start, arg.end));
+            if (lambda) callback.push(...this.lambda(lambda.start, lambda.end));
             this.pendingElement = previous;
-            if (iterates && inner.length) {
+            // `map`, `forEach`… sobre una lista: un bucle, ahora. Sobre un Observable, una promesa…: más tarde (al emitir).
+            const later = DEFERRED_TYPE.test((raw ?? '').replace(/^readonly\s+/, ''));
+            if (iterates && !later && plain.length + callback.length) {
                   const subject = receiver ? this.text(receiver).replace(/^this\./, '') : '';
-                  out.push({ kind: 'block', type: 'loop', branches: [{ cond: `${subject}${subject ? '.' : ''}${name}`, steps: inner }] });
+                  out.push({ kind: 'block', type: 'loop', branches: [{ cond: `${subject}${subject ? '.' : ''}${name}`, steps: [...plain, ...callback] }] });
                   return;
             }
-            out.push(...inner);
-            if (target && !create && NOISE.has(name) && !this.index.method(target, name)) return;
-            if (target) out.push({ kind: 'call', target, method: create ? 'new' : name, args: this.text(args), argc: this.argc(args), ...(create ? { create } : {}) });
+            out.push(...plain);
+            const skip = target && !create && NOISE.has(name) && !this.index.method(target, name);
+            if (target && !skip) out.push({ kind: 'call', target, method: create ? 'new' : name, args: this.text(args), argc: this.argc(args), ...(create ? { create } : {}) });
+            if (callback.length) {
+                  // Un método del proyecto que recibe una función: se ve dentro de su cuerpo (se expande); aquí, sin marco.
+                  const own = target && this.index.method(target, name);
+                  if (own) { out.push(...callback); return; }
+                  const when = DEFERRED[name] ?? (iterates ? 'al emitir' : undefined);
+                  const deferred = !!when || later || /^on[A-Z]/.test(name);
+                  out.push({ kind: 'block', type: 'callback', deferred, branches: [{ cond: `${when ?? (/^on[A-Z]/.test(name) ? 'al ocurrir el evento' : 'callback')}: ${name}()`, steps: callback }] });
+            }
+      }
+
+      /** Los argumentos de primer nivel de una llamada (separados por comas fuera de paréntesis, corchetes y llaves). */
+      private topArgs(args: Range): Range[] {
+            const m = this.m;
+            const out: Range[] = [];
+            let start = args.start;
+            for (let i = args.start; i < args.end; i++) {
+                  const c = m[i];
+                  if (c === '(' || c === '[' || c === '{') { i = matchClose(m, i, args.end); continue; }
+                  if (c === ',') { out.push({ start, end: i }); start = i + 1; }
+            }
+            if (m.slice(start, args.end).trim()) out.push({ start, end: args.end });
+            return out;
+      }
+
+      /** Si el argumento es una función: `(x) => …`, `x -> …`, `async () => …`, `function () {…}`, `fn($x) => …`, `delegate {…}`. */
+      private isFunction(arg: Range): boolean {
+            const text = this.m.slice(arg.start, Math.min(arg.end, arg.start + 200)).trim();
+            if (/^(?:async\s+)?function\b|^(?:static\s+)?fn\s*\(|^delegate\b/.test(text)) return true;
+            if (/^(?:async\s+)?[A-Za-z_$][\w$]*\s*(?:=>|->)/.test(text)) return true;
+            if (!/^(?:async\s+)?\(/.test(text)) return false;
+            const open = arg.start + this.m.slice(arg.start, arg.end).indexOf('(');
+            const close = matchClose(this.m, open, arg.end);
+            return close > 0 && /^\s*(?::\s*[^=]+?)?\s*(?:=>|->)/.test(this.m.slice(close + 1, Math.min(arg.end, close + 120)));
       }
 
       /** El receptor de la llamada en `nameStart` (`this.repo` en `this.repo.buscar(…)`), o nada si es una llamada suelta. */
@@ -1614,18 +1716,22 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
       const actorId = actor ? (actor.normalize('NFD').replace(/[^\w]/g, '').replace(/^\d+/, '').toLowerCase() || 'actor') : '';
       touch(start.type, root);
 
-      const emit = (steps: readonly FlowStep[], caller: string, stack: readonly string[], depth: number, indent: string, out: string[]) => {
+      // `arrow`: `->>` para las llamadas de un callback que se ejecuta más tarde (asíncronas en UML).
+      // `later`: los callbacks que se ejecutan más tarde van ahí, y se escriben tras el retorno del método que los registra.
+      const emit = (steps: readonly FlowStep[], caller: string, stack: readonly string[], depth: number, indent: string, out: string[], arrow = '->', later: string[] = out) => {
             for (const step of steps) {
                   if (step.kind === 'block') {
-                        const regions = step.branches.map(branch => { const inner: string[] = []; emit(branch.steps, caller, stack, depth, `${indent}  `, inner); return { cond: branch.cond, inner }; }).filter(region => region.inner.length);
+                        const inside = step.type === 'callback' ? (step.deferred ? '->>' : '->') : arrow;
+                        const regions = step.branches.map(branch => { const inner: string[] = []; emit(branch.steps, caller, stack, depth, `${indent}  `, inner, inside); return { cond: branch.cond, inner }; }).filter(region => region.inner.length);
                         if (!regions.length) continue;
-                        const type = step.type === 'alt' && regions.length === 1 ? 'opt' : step.type;
+                        const type = step.type === 'callback' ? 'opt' : step.type === 'alt' && regions.length === 1 ? 'opt' : step.type;
+                        const target = step.type === 'callback' && step.deferred ? later : out;
                         regions.forEach((region, index_) => {
-                              if (index_ === 0) out.push(`${indent}${type} [${clean(region.cond, 70)}]`);
-                              else out.push(region.cond === 'else' ? `${indent}else` : `${indent}else [${clean(region.cond, 70)}]`);
-                              out.push(...region.inner);
+                              if (index_ === 0) target.push(`${indent}${type} [${clean(region.cond, 70)}]`);
+                              else target.push(region.cond === 'else' ? `${indent}else` : `${indent}else [${clean(region.cond, 70)}]`);
+                              target.push(...region.inner);
                         });
-                        out.push(`${indent}end`);
+                        target.push(`${indent}end`);
                         continue;
                   }
                   if (options.hideAccessors && isAccessor(index, step)) continue;
@@ -1637,22 +1743,28 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
                   const handler = handlerOf(index, step.target, step.method, options);
                   const method = index.method(handler, step.method, step.argc) ?? index.method(step.target, step.method, step.argc);
                   touch(handler, method);
-                  out.push(`${indent}${caller} -> ${handler}: ${step.method}(${clean(step.args, 40)})${linkable(index, handler, method) ? ' @method' : ''}`);
+                  out.push(`${indent}${caller} ${arrow} ${handler}: ${step.method}(${clean(step.args, 40)})${linkable(index, handler, method) ? ' @method' : ''}`);
                   const key = methodKey(handler, step.method);
+                  const after: string[] = [];
                   if (method && (method.body || method.expression) && options.expand(key) && !stack.includes(key) && depth < maxDepth) {
-                        emit(index.steps(method), handler, [...stack, key], depth + 1, indent, out);
+                        emit(index.steps(method), handler, [...stack, key], depth + 1, indent, out, '->', after);
                   }
+                  // Toda llamada vuelve (también las `void`, sin texto): así se ve dónde sigue la secuencia.
                   const back = method && returnLabel(method, index);
-                  if (handler !== caller && back) out.push(`${indent}${handler} --> ${caller}: ${clean(step.result ?? back, 40)}`);
+                  if (handler !== caller && arrow === '->') out.push(`${indent}${handler} --> ${caller}${back ? `: ${clean(step.result ?? back, 40)}` : ''}`);
+                  // Lo que ese método dejó para más tarde (`tap`, `then`, `subscribe`…): ocurre después de que devuelve.
+                  later.push(...after);
             }
       };
 
       const body: string[] = [];
       const rootKey = methodKey(start.type, start.method);
       if (actorId) body.push(`${actorId} -> ${start.type}: ${entry(index, start.type, root)}`);
-      emit(index.steps(root), start.type, [rootKey], 1, '', body);
+      const rootLater: string[] = [];
+      emit(index.steps(root), start.type, [rootKey], 1, '', body, '->', rootLater);
       const rootBack = returnLabel(root, index);
-      if (actorId && rootBack) body.push(`${start.type} --> ${actorId}: ${clean(rootBack, 40)}`);
+      if (actorId) body.push(`${start.type} --> ${actorId}${rootBack ? `: ${clean(rootBack, 40)}` : ''}`);
+      body.push(...rootLater);
 
       if (actorId) lines.push(`actor ${actorId} as ${JSON.stringify(actor)}`);
       lines.push(...declarations(index, order, participants));
@@ -1769,10 +1881,10 @@ export function previewOf(code: string, kind: 'sequence' | 'communication'): Pre
       for (const line of code.split('\n')) {
             const declared = /^(abstract\s+class|class|interface|enum|record|object|actor)\s+(\w+)(?:\s+as\s+"((?:\\.|[^"\\])*)")?/.exec(line);
             if (declared) { const index = at(declared[2]); names[index] = declared[3] ?? declared[2]; kinds[index] = declared[1] === 'actor' ? 'actor' : declared[1] === 'object' ? 'file' : 'class'; continue; }
-            const message = /^\s*(\w+)\s*(-->|->)\s*(\w+)\s*:\s*(.*)$/.exec(line);
+            const message = /^\s*(\w+)\s*(-->|->>|->)\s*(\w+)\s*(?::\s*(.*))?$/.exec(line);
             if (message) {
                   const from = at(message[1]), to = at(message[3]);
-                  const text = message[4].replace(/\s+@method\s*$/, '');
+                  const text = (message[4] ?? '').replace(/\s+@method\s*$/, '');
                   if (kind === 'sequence') rows.push({ t: 'msg', from, to, text, ret: message[2] === '-->' });
                   else {
                         const key = [Math.min(from, to), Math.max(from, to)].join('-');

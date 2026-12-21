@@ -5,6 +5,8 @@ import { languageOfFile, linkTypes, type CodeType } from './code-types';
 import { findCodeTypes, readCodeFile } from './code-files';
 import { readsMembers } from './source-config';
 import { diagramElements, isNodeFile, readCode } from './tad-project';
+import { classFilesEntries } from './class-paths';
+import { resolveEntry } from './sql-source';
 
 /**
  * Archivos soltados (desde Proyectos o el explorador) sobre un diagrama UML: cada uno entra como un
@@ -41,6 +43,8 @@ export interface UmlAddResult {
       folders: string[];
       /** Archivos que no entran en este diagrama (en casos de uso, lo que no es un nodo). */
       ignored: string[];
+      /** El archivo de cada clase que entró (para guardarlo en el diagrama, ver class-paths.ts). */
+      files: Map<string, vscode.Uri>;
 }
 
 /** `languages`: en qué lenguajes se buscan las clases que ya estaban en el diagrama (todos, sin ellos). */
@@ -51,6 +55,7 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
       const skipped: string[] = [];
       const folders: string[] = [];
       const ignored: string[] = [];
+      const files = new Map<string, vscode.Uri>();
       // Relaciones leídas del código (herencia, atributos, usos): se agregan al final, cuando ya están todas las clases soltadas.
       const inherited: CodeType[] = [];
       for (const item of items) {
@@ -64,6 +69,9 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
                   const text = lines.join('\n');
                   if (exists(text, type, element.id, element.id, element.label ?? element.id)) { skipped.push(file); continue; }
                   lines = insert(lines, type, node.code.replace(/\r\n/g, '\n').replace(/\s+$/, '').split('\n'));
+                  // Un nodo trae el archivo de su clase: pasa al diagrama.
+                  const nodeJson = await vscode.workspace.fs.readFile(item).then(bytes => JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>, () => ({}));
+                  for (const [name, entry] of Object.entries(classFilesEntries(nodeJson))) files.set(name, resolveEntry(item, entry));
                   added.push(file);
                   continue;
             }
@@ -101,6 +109,7 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
                         : type === 'sequence' ? [`class ${uniqueLower} as ${quote(name, '"')} {`, "  @shape = 'object'", '}']
                         : [`object ${uniqueLower} as ${quote(name, '"')}`];
                   lines = insert(lines, type, declaration);
+                  if (entry.code) files.set(entry.code.name, item);
                   if (java) inherited.push(java);
                   entered = true;
             }
@@ -117,7 +126,7 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
             // Las pistas de JavaScript (`cliente` → Cliente) y las bases que son interfaces se resuelven con todas las clases.
             lines = addRelations(lines, linkTypes(inherited, declared).filter(hasRelations).map(relationsOf));
       }
-      return { code: lines.join(eol), added, skipped, folders, ignored };
+      return { code: lines.join(eol), added, skipped, folders, ignored, files };
 }
 
 /** Ya hay un elemento con ese nombre (como alias, etiqueta o clase). */

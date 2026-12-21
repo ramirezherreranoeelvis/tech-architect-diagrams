@@ -3,6 +3,9 @@ import * as path from 'node:path';
 import { DIAGRAM_EXTENSION, NEW_DIAGRAMS } from './diagram-types';
 import { sourcePath } from './sql-source';
 import { pickLanguages } from './class-languages';
+import { readCodeFile } from './code-files';
+import { readsMembers } from './source-config';
+import { classFilesFor } from './class-paths';
 
 /** Diagramas cuyo código es SQL: en un proyecto, el .sql se crea en la carpeta real y el diagrama queda vinculado. */
 export const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
@@ -203,6 +206,38 @@ export async function createUmlNode(folder: vscode.Uri): Promise<vscode.Uri | un
       const uri = vscode.Uri.joinPath(target, `${name.trim()}${NODE_SUFFIX}`);
       await writeText(uri, `${JSON.stringify({ type: picked.item.type, code: picked.item.code(name.trim()) }, null, 2)}\n`);
       return uri;
+}
+
+/**
+ * "Convertir en nodo" (menú contextual de un archivo de código): un nodo `<Clase>.uml.tad` por cada tipo del archivo
+ * (clase, abstracta, interfaz, enum o record), en la copia de su carpeta dentro de `.tad`. Queda vinculado a la clase
+ * por su nombre (renombrar o borrar el archivo lo sigue, ver class-file-sync.ts); trae sus atributos y métodos si su
+ * techarchitect.properties lo dice. Los que ya existen no se repiten. Devuelve los nodos creados y los que ya estaban.
+ */
+export async function createNodesFromCode(file: vscode.Uri): Promise<{ created: vscode.Uri[]; existing: vscode.Uri[] } | undefined> {
+      const folder = vscode.Uri.joinPath(file, '..');
+      const project = await projectOrCreate(folder);
+      if (!project) return undefined;
+      const types = await readCodeFile(file);
+      if (!types.length) return { created: [], existing: [] };
+      const members = await readsMembers(file);
+      const target = mirrorOf(project, folder);
+      await vscode.workspace.fs.createDirectory(target);
+      const created: vscode.Uri[] = [];
+      const existing: vscode.Uri[] = [];
+      for (const type of types) {
+            const uri = vscode.Uri.joinPath(target, `${type.name}${NODE_SUFFIX}`);
+            if (await exists(uri)) { existing.push(uri); continue; }
+            const keyword = type.kind === 'abstract' ? 'abstract class' : type.kind;
+            const body = [
+                  ...(type.stereotype ? [`  stereotype: '${type.stereotype}'`] : []),
+                  ...(members ? type.members.map(member => `  ${member}`) : []),
+            ];
+            const code = `${keyword} ${type.name} {\n${body.map(line => `${line}\n`).join('')}}\n`;
+            await writeText(uri, `${JSON.stringify({ type: 'class', classFiles: classFilesFor(uri, { [type.name]: file }), code }, null, 2)}\n`);
+            created.push(uri);
+      }
+      return { created, existing };
 }
 
 /** Código de un diagrama o nodo `.tad` (su `"code"`); vacío si no se puede leer. */

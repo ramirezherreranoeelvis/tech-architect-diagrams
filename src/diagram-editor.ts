@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { NEW_DIAGRAMS, typeFromFileName } from './diagram-types';
 import { findPath, openFound, resolveRoot, rootEntry, rootPath } from './folder-link';
 import { StylesDocuments } from './styles-document';
+import { classFilesEntries, classFilesFor } from './class-paths';
 import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath } from './folder-drop';
 import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
@@ -62,7 +63,7 @@ type FromWebview =
 const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
 /** Diagrama de carpetas: se vincula a la carpeta del proyecto (`"root"`, ver folder-link.ts). */
 const FOLDER_TYPE = 'folder';
-const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'code', 'styles'];
+const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'classFiles', 'code', 'styles'];
 
 /** Un editor de diagrama abierto. */
 interface Session {
@@ -399,7 +400,10 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                         if (message.kind === 'log') { log.info(`[${path.posix.basename(document.uri.path)}] ${message.message}`); return; }
                         if (message.kind === 'linkFiles') {
                               log.info(`[${path.posix.basename(document.uri.path)}] soltado: rutas=${JSON.stringify(message.uris)} desdeProyectos=${message.fromProjects} recientes=${JSON.stringify(recentProjectsDrag().map(uri => uri.fsPath))}`);
-                              let uris = message.uris.map(uri => vscode.Uri.parse(uri));
+                              // La misma ruta puede llegar en varios formatos del arrastre (otra codificación): una vez.
+                              let uris = uniqueUris(message.uris.map(uri => vscode.Uri.parse(uri)));
+                              // Varios arrastrados desde Proyectos: VS Code puede pasar solo uno; se usan todos los arrastrados.
+                              if (uris.length && draggedFromProjects(uris)) { uris = withDragged(uris); consumeProjectsDrag(); }
                               // Soltado sin rutas en un diagrama de carpetas: viene de "Proyectos", que guarda lo arrastrado.
                               if (!uris.length && addsDropped(document)) {
                                     uris = recentProjectsDrag();
@@ -528,8 +532,10 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const drop = this.dropped;
             this.dropped = undefined;
             // El arrastre se gasta al soltarlo; si no, el siguiente clic que abra el archivo también se cerraría.
+            // Con varios arrastrados VS Code abre solo algunas pestañas (las carpetas, ninguna): entran todos los arrastrados.
+            const uris = drop ? withDragged(drop.uris) : [];
             consumeProjectsDrag();
-            if (drop) await this.addDropped(drop.uris, drop.session);
+            if (drop) await this.addDropped(uris, drop.session);
       }
 
       /** Lo soltado sobre un diagrama: en uno de carpetas, carpetas y archivos; en uno UML, archivos como elementos. */
@@ -598,6 +604,11 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const code = typeof current['code'] === 'string' ? current['code'] : '';
             const result = await addToUmlCode(code, type, items, session.document.uri, languagesOf(current));
             log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}] carpetas: [${result.folders.join(', ')}]`);
+            // Dónde está cada clase que entró: guardado en el diagrama, para abrirla sin buscarla (ver class-paths.ts).
+            if (result.added.length && result.files.size) {
+                  const stored = classFilesEntries(current);
+                  await replaceDocument(session.document, { ...current, classFiles: { ...stored, ...classFilesFor(session.document.uri, result.files) } }, () => undefined);
+            }
             if (result.added.length) await session.change({ kind: 'change', code: result.code }, true);
             const notes = [
                   ...(result.skipped.length ? [`Ya estaba en el diagrama: ${result.skipped.join(', ')}.`] : []),
@@ -1473,6 +1484,21 @@ function diagramType(document: vscode.TextDocument): string | undefined {
       return typeof type === 'string' ? type : undefined;
 }
 
+/** Lo soltado más todo lo arrastrado a la vez desde Proyectos, sin repetir y en el orden del arrastre. */
+function withDragged(uris: readonly vscode.Uri[]): vscode.Uri[] {
+      return uniqueUris([...recentProjectsDrag(), ...uris]);
+}
+
+function uniqueUris(uris: readonly vscode.Uri[]): vscode.Uri[] {
+      const seen = new Set<string>();
+      return uris.filter(uri => {
+            const key = uri.scheme === 'file' ? uri.fsPath.toLowerCase() + (uri.fragment ? `#${uri.fragment}` : '') : uri.toString();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+      });
+}
+
 /** Diagramas a los que lo soltado se añade: el de carpetas y los UML de uml-drop.ts. */
 function addsDropped(document: vscode.TextDocument): boolean {
       const type = diagramType(document) ?? '';
@@ -1562,8 +1588,15 @@ async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: 
 export function methodLine(document: vscode.TextDocument, name: string): { name: vscode.Range; whole: vscode.Range } | undefined {
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const declaration = new RegExp(`^\\s*(?:(?:[@\\w<>\\[\\],?.:]+\\s+)*?)(${escaped})\\s*(?:<[^>]*>\\s*)?\\(`);
+      // TypeScript y JavaScript: un atributo que es una función flecha (`evtGuardar = async (x: X): R => {`).
+      const arrow = new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|override|declare|accessor)\\s+)*#?(${escaped})\\s*[!?]?\\s*(?::[^=]*)?=\\s*(?:async\\s+)?(?:<[^>]*>\\s*)?(?:\\(|[A-Za-z_$][\\w$]*\\s*=>)`);
       for (let index = 0; index < document.lineCount; index++) {
             const text = document.lineAt(index).text;
+            const property = arrow.exec(text);
+            if (property) {
+                  const start = property.index + property[0].search(new RegExp(`(?<=^|\\s|#)${escaped}\\s*[!?]?\\s*[:=]`));
+                  return { name: new vscode.Range(index, start, index, start + name.length), whole: document.lineAt(index).range };
+            }
             const match = declaration.exec(text);
             if (!match) continue;
             const before = text.slice(0, match.index + match[0].lastIndexOf(match[1]));

@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { PROJECT_TYPES } from './templates';
 import { DiagramEditorProvider } from './diagram-editor';
 import { CREATABLE_DIAGRAMS, DIAGRAM_EXTENSION, NEW_DIAGRAMS } from './diagram-types';
-import { createProject, createProjectDiagram, createUmlNode, insideTad, realOf } from './tad-project';
+import { createProject, createProjectDiagram, createNodesFromCode, createUmlNode, insideTad, realOf } from './tad-project';
 import { pickLanguages } from './class-languages';
 
 /**
@@ -49,6 +49,18 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
                   const folder = await targetFolder(uri);
                   if (!folder) { if (!inUseCases(uri)) void vscode.window.showWarningMessage('Abre una carpeta para crear el nodo.'); return; }
                   await open(await createUmlNode(folder));
+            }),
+            // Menú contextual de un archivo de código: "Convertir en nodo" (un nodo de clase vinculado a cada tipo del archivo).
+            vscode.commands.registerCommand('techArchitect.code.toNode', async (uri?: vscode.Uri) => {
+                  const file = uri ?? vscode.window.activeTextEditor?.document.uri;
+                  if (!file || file.scheme !== 'file') return;
+                  const result = await createNodesFromCode(file);
+                  if (!result) return;
+                  const name = path.posix.basename(file.path);
+                  if (!result.created.length && !result.existing.length) { void vscode.window.showWarningMessage(`${name} no tiene clases, interfaces ni enums.`); return; }
+                  if (!result.created.length) { void vscode.window.showInformationMessage(`Ya existe el nodo de ${result.existing.map(item => path.posix.basename(item.path, '.uml.tad')).join(', ')}.`); await open(result.existing[0]); return; }
+                  void vscode.window.showInformationMessage(`Nodo creado: ${result.created.map(item => path.posix.basename(item.path, '.uml.tad')).join(', ')}. Arrástralo desde Proyectos a un diagrama.`);
+                  await open(result.created[0]);
             }),
       ];
 }

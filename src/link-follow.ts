@@ -1,0 +1,81 @@
+import * as vscode from 'vscode';
+import { rootPath } from './folder-link';
+import { insideTad, realOf } from './tad-project';
+import { typeFromFileName } from './diagram-types';
+import { resolveEntry, sourcePath } from './sql-source';
+import { CLASS_FILES_KEY, classFilesEntries } from './class-paths';
+import { replaceDocument } from './diagram-editor';
+
+/**
+ * Mover o renombrar no rompe los vínculos de los diagramas. `"root"` (diagramas de carpetas), `"source"` (diagramas
+ * SQL) y `"classFiles"` (el archivo de cada clase, ver class-paths.ts) son rutas relativas al .tad:
+ * - si se mueve el diagrama (o la carpeta que lo tiene), se reescriben para que sigan apuntando a lo mismo;
+ * - si se mueve lo vinculado (una carpeta o un archivo de código), apuntan a su nueva ruta.
+ */
+type Move = { from: vscode.Uri; to: vscode.Uri };
+const DIAGRAM = /\.(tad|tadiagram)$/i;
+const EXCLUDE = '**/{node_modules,target,build,out,dist,bin,.git,.gradle,.idea}/**';
+
+export function registerLinkFollow(): vscode.Disposable {
+      return vscode.workspace.onDidRenameFiles(async event => {
+            const moves: Move[] = event.files.map(({ oldUri, newUri }) => ({ from: oldUri, to: newUri }));
+            // Los diagramas movidos (sueltos, o dentro de una carpeta movida): de dónde vienen.
+            const movedDiagrams = new Map<string, vscode.Uri>();
+            for (const { from, to } of moves) {
+                  if (DIAGRAM.test(to.path)) { movedDiagrams.set(to.toString(), from); continue; }
+                  const inside = await vscode.workspace.findFiles(new vscode.RelativePattern(to, '**/*.{tad,tadiagram}'), undefined, 2000).then(found => found, () => [] as vscode.Uri[]);
+                  for (const uri of inside) movedDiagrams.set(uri.toString(), from.with({ path: from.path + uri.path.slice(to.path.length) }));
+            }
+            for (const [diagram, from] of movedDiagrams) await follow(from, vscode.Uri.parse(diagram), moves).catch(() => undefined);
+            // Lo vinculado se movió (código o carpetas que no son diagramas): los diagramas que lo nombran.
+            if (!moves.some(move => !DIAGRAM.test(move.to.path))) return;
+            const all = await vscode.workspace.findFiles('**/*.{tad,tadiagram}', EXCLUDE, 20000).then(found => found, () => [] as vscode.Uri[]);
+            for (const diagram of all) {
+                  if (movedDiagrams.has(diagram.toString())) continue;
+                  await follow(diagram, diagram, moves).catch(() => undefined);
+            }
+      });
+}
+
+/** Dónde quedó `uri` tras los movimientos (ella misma o una carpeta que la contiene). */
+function moved(uri: vscode.Uri, moves: readonly Move[]): vscode.Uri {
+      const key = uri.path.toLowerCase();
+      for (const { from, to } of moves) {
+            const old = from.path.toLowerCase();
+            if (key === old || key.startsWith(`${old}/`)) return to.with({ path: to.path + uri.path.slice(from.path.length) });
+      }
+      return uri;
+}
+
+const absolute = (entry: string) => /^[A-Za-z]:[\\/]|^\\\\|^[a-z][\w+.-]+:\/\//i.test(entry);
+
+async function follow(oldDiagram: vscode.Uri, diagram: vscode.Uri, moves: readonly Move[]): Promise<void> {
+      const raw = vscode.workspace.textDocuments.find(document => document.uri.toString() === diagram.toString())?.getText()
+            ?? await vscode.workspace.fs.readFile(diagram).then(bytes => new TextDecoder().decode(bytes), () => '');
+      const folderDiagram = /\.folder\.tad$/i.test(diagram.path) || /"type"\s*:\s*"folder"/.test(raw);
+      // Sin vínculos que seguir: ni se abre (cuando se mueve código se revisan muchos diagramas).
+      if (!/"(?:root|source|classFiles)"/.test(raw) && !folderDiagram) return;
+      let json: Record<string, unknown>;
+      try { json = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
+      if (!json || typeof json !== 'object') return;
+      const relink = (entry: string, write: (diagram: vscode.Uri, target: vscode.Uri) => string) => absolute(entry) ? entry : write(diagram, moved(resolveEntry(oldDiagram, entry), moves));
+      const next: Record<string, unknown> = { ...json };
+      if (typeof json['root'] === 'string' && json['root'].trim()) next['root'] = relink(json['root'].trim(), rootPath);
+      if (typeof json['source'] === 'string' && json['source'].trim()) next['source'] = relink(json['source'].trim(), sourcePath);
+      else if (Array.isArray(json['source'])) next['source'] = json['source'].map(entry => typeof entry === 'string' && entry.trim() ? relink(entry.trim(), sourcePath) : entry);
+      const classFiles = classFilesEntries(json);
+      if (Object.keys(classFiles).length) next[CLASS_FILES_KEY] = Object.fromEntries(Object.entries(classFiles).map(([name, entry]) => [name, relink(entry, sourcePath)]));
+      // Un diagrama de carpetas del proyecto sin `"root"` está vinculado a su carpeta por dónde está (`.tad/src` → `src`):
+      // si ahora está en otro sitio, esa carpeta pasa a guardarse en `"root"`, para que siga vinculado a ella.
+      const typed = (typeFromFileName(diagram) ?? json['type']) === 'folder';
+      if (typed && !(typeof json['root'] === 'string' && json['root'].trim()) && insideTad(oldDiagram) && oldDiagram.toString() !== diagram.toString()) {
+            const linked = moved(realOf(vscode.Uri.joinPath(oldDiagram, '..')), moves);
+            const implicit = insideTad(diagram) ? realOf(vscode.Uri.joinPath(diagram, '..')) : undefined;
+            if (!implicit || implicit.path.toLowerCase() !== linked.path.toLowerCase()) next['root'] = rootPath(diagram, linked);
+      }
+      if (JSON.stringify(next) === JSON.stringify(json)) return;
+      const document = await vscode.workspace.openTextDocument(diagram);
+      const dirty = document.isDirty;
+      await replaceDocument(document, next, () => undefined);
+      if (!dirty) await document.save();
+}

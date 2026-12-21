@@ -58,7 +58,7 @@ export function syncLinkedMethods(code: string, ids: ReadonlySet<string>, method
       const fileMethods = methods.map(method => ({ method, info: methodOf(method.text)! })).filter(item => item.info);
       for (const id of ids) {
             const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const call = new RegExp(`^(\\s*[A-Za-z_]\\w*\\s*-+>x?\\s*${escaped}\\s*:\\s*(?:\\d+(?:\\.\\d+)*\\s*:\\s*)?)([A-Za-z_$][\\w$]*)(\\s*\\([\\s\\S]*\\s@method\\b.*)$`);
+            const call = new RegExp(`^(\\s*[A-Za-z_]\\w*\\s*-+>>?x?\\s*${escaped}\\s*:\\s*(?:\\d+(?:\\.\\d+)*\\s*:\\s*)?)([A-Za-z_$][\\w$]*)(\\s*\\([\\s\\S]*\\s@method\\b.*)$`);
             // 1. Los renombrados: en los mensajes que los llaman.
             lines = lines.map(line => { const match = call.exec(line); return match && renames.has(match[2]) ? `${match[1]}${renames.get(match[2])}${match[3]}` : line; });
             const linked = new Set(lines.map(line => call.exec(line)?.[2]).filter((name): name is string => !!name));

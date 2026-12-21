@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { classFileIndex } from './member-sync';
 import { languageOfFile, readCodeTypes, type CodeType } from './code-types';
-import { projectOf } from './tad-project';
+import { projectOf, realOf } from './tad-project';
 
 /**
  * Dónde se busca el código de un diagrama o archivo: su proyecto (la carpeta con el `.tad`) o, fuera de uno, su carpeta
@@ -11,7 +11,8 @@ export async function codeScope(near: vscode.Uri): Promise<(uri: vscode.Uri) => 
       const root = (await projectOf(near).catch(() => undefined))?.root ?? vscode.workspace.getWorkspaceFolder(near)?.uri;
       if (!root) return () => true;
       const prefix = `${root.path.replace(/\/+$/, '').toLowerCase()}/`;
-      return uri => uri.path.toLowerCase().startsWith(prefix);
+      // Sin carpetas ocultas (`.claude`, `.angular`…): copias o salidas del proyecto, no su código.
+      return uri => uri.path.toLowerCase().startsWith(prefix) && !uri.path.slice(prefix.length).split('/').slice(0, -1).some(part => part.startsWith('.'));
 }
 
 /**
@@ -51,7 +52,7 @@ export async function findCodeTypes(names: readonly string[], near: vscode.Uri, 
       const inScope = await codeScope(near);
       const accepted = (uri: vscode.Uri) => { const language = languageOfFile(uri.path); return !!language && (!languages?.length || languages.includes(language)) && inScope(uri); };
       const closeness = (uri: vscode.Uri) => {
-            const a = near.path.toLowerCase().split('/'), b = uri.path.toLowerCase().split('/');
+            const a = realOf(near).path.toLowerCase().split('/'), b = uri.path.toLowerCase().split('/');
             let same = 0;
             while (same < a.length && same < b.length && a[same] === b[same]) same++;
             return same;

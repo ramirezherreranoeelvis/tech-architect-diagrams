@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { languageOfFile } from './code-types';
 import { diagramRole, instancesOf, makeSource, onDidChangeInstances, pasteInstances, sourceOf } from './diagram-instances';
 import { type ContentEntry, ownedIn, ownsLink, editContents, entryOf, entryUri, isFolderItem, itemsAt, linkPath, moved, readContents, registerUseCaseContents, renamedFolder, withFolder, withLink, without } from './use-case-contents';
 import { GENERAL_KINDS, NODES_GROUP, SOURCE_NODE_KEYWORDS, generalFolderKind, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isNodesGroup, isUseCasesFolder, nodesGroup, promoteUseCase, useCasesOfItem, type UseCase } from './use-cases';
@@ -130,24 +131,90 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   vscode.commands.registerCommand(ProjectsView.hideNodesCommand, () => view.setShowNodes(false)),
                   registerUseCaseContents(() => view.refresh()),
                   onDidChangeInstances(() => view.refreshSoon()),
-                  // Ctrl+C / Ctrl+V: la copia es una instancia del diagrama copiado (que queda como fuente de verdad).
-                  vscode.commands.registerCommand('techArchitect.projects.copy', (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
-                        const picked = (uris?.length ? uris : uri ? [uri] : selectedInProjects()).filter(item => !item.fragment && /\.(tad|tadiagram)$/i.test(item.path) && !isGeneralUseCase(item));
-                        if (!picked.length) return;
-                        copiedDiagrams = picked;
-                        void vscode.commands.executeCommand('setContext', 'techArchitect.projects.canPaste', true);
-                        vscode.window.setStatusBarMessage(`Copiado: ${picked.map(item => path.posix.basename(item.path)).join(', ')} (Ctrl+V pega una instancia)`, 4000);
-                  }),
+                  // Ctrl+C / Ctrl+X / Ctrl+V, como en el explorador: copiar un diagrama pega una instancia suya (que queda
+                  // como fuente de verdad); los demás archivos y carpetas se copian tal cual; cortar los mueve.
+                  vscode.commands.registerCommand('techArchitect.projects.copy', (uri?: vscode.Uri, uris?: vscode.Uri[]) => clip(uri, uris, false)),
+                  vscode.commands.registerCommand('techArchitect.projects.cut', (uri?: vscode.Uri, uris?: vscode.Uri[]) => clip(uri, uris, true)),
                   vscode.commands.registerCommand('techArchitect.projects.paste', async (uri?: vscode.Uri) => {
                         const target = uri ?? selectedInProjects()[0];
-                        if (!target || !copiedDiagrams.length) return;
+                        if (!target || !clipboard.uris.length) return;
                         if (/^uc|ucn:|ucd:|ucr:/.test(target.fragment) || isNodesGroup(target) || isUseCasesFolder(target) || isGeneralUseCase(target)) {
-                              void vscode.window.showInformationMessage('Las instancias se pegan en una carpeta del proyecto, no en "Nodos".');
+                              void vscode.window.showInformationMessage('Se pega en una carpeta del proyecto, no en "Nodos".');
                               return;
                         }
-                        const created = await pasteInstances(copiedDiagrams, target);
+                        const folder = await isFolder(target) ? target : vscode.Uri.joinPath(target, '..');
+                        const pasted: vscode.Uri[] = [];
+                        if (clipboard.cut) {
+                              const edit = new vscode.WorkspaceEdit();
+                              for (const item of clipboard.uris) {
+                                    const to = vscode.Uri.joinPath(folder, path.posix.basename(item.path));
+                                    if (to.toString() === item.toString()) continue;
+                                    edit.renameFile(item, to, { overwrite: false, ignoreIfExists: false });
+                                    pasted.push(to);
+                              }
+                              await vscode.workspace.applyEdit(edit);
+                              clipboard = { uris: [], cut: false };
+                              void vscode.commands.executeCommand('setContext', 'techArchitect.projects.canPaste', false);
+                        } else {
+                              const diagrams = clipboard.uris.filter(item => /\.(tad|tadiagram)$/i.test(item.path));
+                              if (diagrams.length) pasted.push(...await pasteInstances(diagrams, target));
+                              for (const item of clipboard.uris.filter(item => !diagrams.includes(item))) {
+                                    const to = await freeName(folder, path.posix.basename(item.path));
+                                    await vscode.workspace.fs.copy(item, to, { overwrite: false });
+                                    pasted.push(to);
+                              }
+                        }
                         view.refresh();
-                        if (created[0]) await revealInProjects(created[0], { focus: true });
+                        if (pasted[0]) await revealInProjects(pasted[0], { focus: true });
+                  }),
+                  // Como en el explorador: nueva carpeta, cambiar nombre (F2), buscar en la carpeta y agregar al chat.
+                  vscode.commands.registerCommand('techArchitect.projects.newFolder', async (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        if (!target) return;
+                        const parent = await isFolder(target) ? target : vscode.Uri.joinPath(target, '..');
+                        const name = await vscode.window.showInputBox({
+                              title: 'Nueva carpeta', prompt: `En ${vscode.workspace.asRelativePath(parent)}`,
+                              validateInput: async value => !value.trim() ? 'Escribe un nombre.' : /[\\:*?"<>|]/.test(value) ? 'El nombre no puede tener \\ : * ? " < > |'
+                                    : await pathExists(vscode.Uri.joinPath(parent, value.trim())) ? `Ya existe ${value.trim()}.` : undefined,
+                        });
+                        if (!name) return;
+                        const created = vscode.Uri.joinPath(parent, name.trim());
+                        await vscode.workspace.fs.createDirectory(created);
+                        view.refresh();
+                        await revealInProjects(created, { focus: true });
+                  }),
+                  vscode.commands.registerCommand('techArchitect.projects.rename', async (uri?: vscode.Uri) => {
+                        const target = (uri ?? selectedInProjects()[0])?.with({ fragment: '' });
+                        if (!target) return;
+                        const old = path.posix.basename(target.path);
+                        const dot = old.indexOf('.', 1);
+                        const folderTarget = await isFolder(target);
+                        const name = await vscode.window.showInputBox({
+                              title: 'Cambiar nombre', value: old, valueSelection: [0, dot > 0 && !folderTarget ? dot : old.length],
+                              validateInput: async value => !value.trim() ? 'Escribe un nombre.' : /[\\/:*?"<>|]/.test(value) ? 'El nombre no puede tener \\ / : * ? " < > |'
+                                    : value.trim() !== old && await pathExists(vscode.Uri.joinPath(target, '..', value.trim())) ? `Ya existe ${value.trim()}.` : undefined,
+                        });
+                        if (!name || name.trim() === old) return;
+                        // Como el explorador: con WorkspaceEdit, así se renombra también la clase en el código y los diagramas.
+                        const edit = new vscode.WorkspaceEdit();
+                        const to = vscode.Uri.joinPath(target, '..', name.trim());
+                        edit.renameFile(target, to);
+                        await vscode.workspace.applyEdit(edit);
+                        view.refresh();
+                        await revealInProjects(to, { focus: true });
+                  }),
+                  vscode.commands.registerCommand('techArchitect.projects.findInFolder', async (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        if (!target) return;
+                        await vscode.commands.executeCommand('workbench.action.findInFiles', { filesToInclude: vscode.workspace.asRelativePath(target.with({ fragment: '' }), true), triggerSearch: false });
+                  }),
+                  vscode.commands.registerCommand('techArchitect.projects.addFileToChat', (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        return target && vscode.commands.executeCommand('workbench.action.chat.attachFile', target.with({ fragment: '' }));
+                  }),
+                  vscode.commands.registerCommand('techArchitect.projects.addFolderToChat', (uri?: vscode.Uri) => {
+                        const target = uri ?? selectedInProjects()[0];
+                        return target && vscode.commands.executeCommand('workbench.action.chat.attachFolder', target.with({ fragment: '' }));
                   }),
                   // Una instancia: abre su fuente de verdad (y la muestra en Proyectos).
                   vscode.commands.registerCommand('techArchitect.diagram.openSource', async (uri?: vscode.Uri) => {
@@ -461,7 +528,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             if (folder && insideTad(uri)) item.tooltip = `${vscode.workspace.asRelativePath(realOf(uri), true)} (solo en ${PROJECT_FOLDER})`;
 
             // El menú contextual se elige por esto: vincular .sql en los ER y carpeta en los de carpetas.
-            item.contextValue = folder ? 'folder' : !isDiagram(name) ? 'file' : diagramContext(name);
+            // Los archivos de código llevan `code`: el menú no puede preguntar por la extensión del archivo en esta vista.
+            item.contextValue = folder ? 'folder' : !isDiagram(name) ? (languageOfFile(name) ? 'file code' : 'file') : diagramContext(name);
             // Los diagramas se abren siempre como diagrama, aunque VS Code tenga otro editor por defecto para .tad.
             if (!folder && isDiagram(name)) { item.iconPath = this.icon('diagram'); this.markRole(item, uri); }
             if (!folder) item.command = isDiagram(name)
@@ -655,7 +723,9 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   }
             }
             const folder = isUseCasesFolder(target) ? target : isGeneralUseCase(target) ? vscode.Uri.joinPath(target, '..') : undefined;
-            if (!folder) return;
+            // Arrastrar dentro del árbol, como en el explorador: diagramas, archivos y carpetas se mueven a la carpeta
+            // soltada (o a la del archivo sobre el que se suelta).
+            if (!folder) { if (fromTree?.length) await this.moveInto(target, fromTree); return; }
             const added: string[] = [], already: string[] = [], linked: string[] = [];
             let found = 0;
             for (const source of sources) {
@@ -682,6 +752,35 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             if (!added.length && !already.length && !linked.length) { if (!found) void vscode.window.showInformationMessage('En "Casos de uso" solo entran casos de uso (o un sistema con los suyos) de un diagrama de casos de uso.'); return; }
             void vscode.window.showInformationMessage([added.length ? `Casos de uso generales: ${added.join(', ')}.` : '', linked.length ? `Vinculados con el general: ${linked.join(', ')}.` : '', already.length ? `Ya lo eran: ${already.join(', ')}.` : ''].filter(Boolean).join(' '));
             this.refresh();
+      }
+
+      /** Mueve lo arrastrado en Proyectos a la carpeta de `target` (con WorkspaceEdit: renombra también en el código y los diagramas). */
+      private async moveInto(target: vscode.Uri, sources: readonly vscode.Uri[]): Promise<void> {
+            if (target.fragment || isNodesGroup(target)) return;
+            const folder = await isFolder(target) ? target : vscode.Uri.joinPath(target, '..');
+            const edit = new vscode.WorkspaceEdit();
+            const moved: vscode.Uri[] = [];
+            const clash: string[] = [];
+            for (const source of sources) {
+                  if (source.fragment || isGeneralUseCase(source) || path.posix.basename(source.path) === PROJECT_FOLDER) continue;
+                  const name = path.posix.basename(source.path);
+                  // Lo del proyecto (dentro de `.tad`) sigue en `.tad`: a la copia de la carpeta soltada, no a la carpeta real.
+                  const project = insideTad(source) ? await projectOf(source) : undefined;
+                  const to = vscode.Uri.joinPath(project ? mirrorOf(project, realOf(folder)) : folder, name);
+                  const from = source.path.toLowerCase(), into = folder.path.toLowerCase();
+                  // Ya está ahí, o es la propia carpeta (o una de dentro de ella).
+                  if (to.path.toLowerCase() === from || into === from || into.startsWith(`${from}/`)) continue;
+                  if (await pathExists(to)) { clash.push(name); continue; }
+                  if (project) await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(to, '..'));
+                  edit.renameFile(source, to);
+                  moved.push(to);
+            }
+            if (clash.length) void vscode.window.showWarningMessage(`Ya existe en ${path.posix.basename(folder.path)}: ${clash.join(', ')}.`);
+            if (!moved.length) return;
+            log.info(`Proyectos: movido a ${folder.fsPath}: ${moved.map(uri => path.posix.basename(uri.path)).join(', ')}`);
+            await vscode.workspace.applyEdit(edit);
+            this.refresh();
+            await revealInProjects(moved[0], { focus: true });
       }
 
       /** Los casos de uso de un elemento o parte del árbol, por lo que el árbol ya leyó de su diagrama. */
@@ -811,7 +910,34 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
 
 let projects: { view: ProjectsView; tree: vscode.TreeView<vscode.Uri> } | undefined;
 /** Los diagramas copiados con Ctrl+C en Proyectos (Ctrl+V los pega como instancias). */
-let copiedDiagrams: vscode.Uri[] = [];
+let clipboard: { uris: vscode.Uri[]; cut: boolean } = { uris: [], cut: false };
+
+/** Lo seleccionado (archivos, carpetas y diagramas del proyecto; no los nodos de "Nodos" ni las partes) al portapapeles. */
+function clip(uri: vscode.Uri | undefined, uris: vscode.Uri[] | undefined, cut: boolean): void {
+      const picked = (uris?.length ? uris : uri ? [uri] : selectedInProjects()).filter(item => !item.fragment && !isGeneralUseCase(item));
+      if (!picked.length) return;
+      clipboard = { uris: picked, cut };
+      void vscode.commands.executeCommand('setContext', 'techArchitect.projects.canPaste', true);
+      vscode.window.setStatusBarMessage(`${cut ? 'Cortado' : 'Copiado'}: ${picked.map(item => path.posix.basename(item.path)).join(', ')}`, 4000);
+}
+
+async function isFolder(uri: vscode.Uri): Promise<boolean> {
+      const stat = await vscode.workspace.fs.stat(uri.with({ fragment: '' })).then(value => value, () => undefined);
+      return !!stat && !!(stat.type & vscode.FileType.Directory);
+}
+
+async function pathExists(uri: vscode.Uri): Promise<boolean> {
+      return vscode.workspace.fs.stat(uri).then(() => true, () => false);
+}
+
+/** `Pedido.java` → `Pedido copy.java` (o `Pedido copy 2.java`…) si ya existe en la carpeta, como el explorador. */
+async function freeName(folder: vscode.Uri, file: string): Promise<vscode.Uri> {
+      let to = vscode.Uri.joinPath(folder, file);
+      const dot = file.indexOf('.', 1);
+      const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ''];
+      for (let count = 1; await pathExists(to); count++) to = vscode.Uri.joinPath(folder, `${base} copy${count > 1 ? ` ${count}` : ''}${ext}`);
+      return to;
+}
 
 /**
  * Muestra la carpeta o archivo en "Proyectos" si esa vista está abierta en la barra lateral y lo tiene
