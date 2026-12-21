@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { rootPath } from './folder-link';
-import { insideTad, realOf } from './tad-project';
+import { childDiagramsFolder, insideTad, realOf } from './tad-project';
 import { typeFromFileName } from './diagram-types';
 import { resolveEntry, sourcePath } from './sql-source';
 import { CLASS_FILES_KEY, classFilesEntries } from './class-paths';
@@ -19,6 +19,15 @@ const EXCLUDE = '**/{node_modules,target,build,out,dist,bin,.git,.gradle,.idea}/
 export function registerLinkFollow(): vscode.Disposable {
       return vscode.workspace.onDidRenameFiles(async event => {
             const moves: Move[] = event.files.map(({ oldUri, newUri }) => ({ from: oldUri, to: newUri }));
+            // Los diagramas de dentro de un diagrama movido o renombrado van con él (su carpeta `X.<tipo>.diagrams`).
+            const carry = new vscode.WorkspaceEdit();
+            for (const { from, to } of moves) {
+                  if (!DIAGRAM.test(from.path) || !DIAGRAM.test(to.path)) continue;
+                  const old = childDiagramsFolder(from), next = childDiagramsFolder(to);
+                  const exists = (uri: vscode.Uri) => vscode.workspace.fs.stat(uri).then(() => true, () => false);
+                  if (old.toString() !== next.toString() && await exists(old) && !await exists(next)) carry.renameFile(old, next);
+            }
+            if (carry.size) await vscode.workspace.applyEdit(carry);
             // Los diagramas movidos (sueltos, o dentro de una carpeta movida): de dónde vienen.
             const movedDiagrams = new Map<string, vscode.Uri>();
             for (const { from, to } of moves) {

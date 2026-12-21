@@ -56,8 +56,29 @@ export function isNodeFile(uri: vscode.Uri): boolean {
 export function realOf(uri: vscode.Uri): vscode.Uri {
       const parts = uri.path.split('/');
       const index = parts.lastIndexOf(PROJECT_FOLDER);
-      return index < 0 ? uri : uri.with({ path: [...parts.slice(0, index), ...parts.slice(index + 1)].join('/') || '/' });
+      // Los diagramas de dentro de otro (`X.sequence.diagrams/…`) están sobre la misma carpeta real que él.
+      return index < 0 ? uri : uri.with({ path: [...parts.slice(0, index), ...parts.slice(index + 1).filter(part => !CHILD_FOLDER.test(part))].join('/') || '/' });
 }
+
+/** Si es un diagrama del proyecto (en `.tad`, no un nodo suelto): puede tener diagramas dentro. */
+export function isProjectDiagram(uri: vscode.Uri): boolean {
+      return !uri.fragment && insideTad(uri) && /\.(tad|tadiagram)$/i.test(uri.path) && !isNodeFile(uri);
+}
+
+/** La carpeta de los diagramas de dentro de un diagrama del proyecto: `X.sequence.tad` → `X.sequence.diagrams`, a su lado. */
+export function childDiagramsFolder(diagram: vscode.Uri): vscode.Uri {
+      return diagram.with({ path: `${diagram.path.replace(/\.(tad|tadiagram)$/i, '')}${CHILD_SUFFIX}`, fragment: '' });
+}
+
+/** El diagrama dueño de una carpeta `X.sequence.diagrams` (si es de las suyas), de entre los nombres de su carpeta. */
+export function childFolderOwner(folderName: string, siblings: readonly string[]): string | undefined {
+      if (!CHILD_FOLDER.test(folderName)) return undefined;
+      const base = folderName.slice(0, -CHILD_SUFFIX.length).toLowerCase();
+      return siblings.find(name => name.toLowerCase() === `${base}.tad` || name.toLowerCase() === `${base}.tadiagram`);
+}
+
+const CHILD_SUFFIX = '.diagrams';
+const CHILD_FOLDER = /.\.diagrams$/i;
 
 /** El proyecto de una ruta: el `.tad` más cercano hacia arriba (sin salir del espacio de trabajo). */
 export async function projectOf(target: vscode.Uri): Promise<TadProject | undefined> {
@@ -132,12 +153,13 @@ async function projectOrCreate(folder: vscode.Uri): Promise<TadProject | undefin
  * (MySQL, PostgreSQL, SQL Server) crea `<nombre>.sql` en la carpeta real (o usa el que ya hay) y el diagrama
  * queda vinculado a él (`"source"`): muestra lo del .sql y los cambios del lienzo se aplican con "Aplicar cambios".
  */
-export async function createProjectDiagram(folder: vscode.Uri, type: string): Promise<vscode.Uri | undefined> {
+/** `parent`: un diagrama del proyecto; el nuevo va dentro de él (en su carpeta `X.<tipo>.diagrams`). */
+export async function createProjectDiagram(folder: vscode.Uri, type: string, parent?: vscode.Uri): Promise<vscode.Uri | undefined> {
       const diagram = NEW_DIAGRAMS.find(item => item.type === type);
       const project = diagram && await projectOrCreate(folder);
       if (!diagram || !project) return undefined;
-      const target = mirrorOf(project, folder);
-      const where = vscode.workspace.asRelativePath(realOf(target));
+      const target = parent ? childDiagramsFolder(parent) : mirrorOf(project, folder);
+      const where = parent ? `el diagrama ${path.posix.basename(parent.path).replace(/\.(tad|tadiagram)$/i, '')}` : vscode.workspace.asRelativePath(realOf(target));
       const sql = SQL_TYPES.includes(type);
       const name = await vscode.window.showInputBox({
             title: `Nuevo diagrama del proyecto: ${diagram.title}`,

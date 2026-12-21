@@ -65,6 +65,30 @@ async function projectSources(near: vscode.Uri, languages?: readonly string[]): 
                   out.push(source);
             }));
       }
+      const read = (uri: vscode.Uri) => open.get(uri.toString()) ?? vscode.workspace.fs.readFile(uri).then(bytes => new TextDecoder().decode(bytes), () => undefined);
+      // Los templates en otro archivo (`templateUrl` de Angular): enlazan componentes con métodos (siempre frescos).
+      await Promise.all(out.map(async (source, k) => {
+            const urls = [...source.text.matchAll(/\btemplateUrl\s*:\s*['"`]([^'"`]+)['"`]/g)].map(match => match[1]);
+            if (!urls.length) return;
+            const markup: Record<string, string> = {};
+            for (const url of urls) { const text = await read(vscode.Uri.joinPath(vscode.Uri.parse(source.file), '..', url)); if (text !== undefined) markup[url] = text; }
+            out[k] = { ...source, markup };
+      }));
+      // Vue: el código de sus `<script>` y su `<template>`.
+      if (!languages?.length || languages.includes('typescript') || languages.includes('javascript')) {
+            const vue = (await vscode.workspace.findFiles('**/*.vue', '**/node_modules/**', 2000)).filter(uri => inScope(uri) && !hidden(uri));
+            await Promise.all(vue.map(async uri => {
+                  const text = await read(uri);
+                  if (text === undefined) return;
+                  const scripts = [...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+                  const template = /<template\b[^>]*>([\s\S]*)<\/template>/.exec(text)?.[1];
+                  out.push({
+                        file: uri.toString(), text: scripts.map(match => match[2]).join('\n'),
+                        language: scripts.some(match => /\blang\s*=\s*["']ts/.test(match[1])) ? 'typescript' : 'javascript',
+                        ...(template ? { markup: { '': template } } : {}),
+                  });
+            }));
+      }
       return out;
 }
 

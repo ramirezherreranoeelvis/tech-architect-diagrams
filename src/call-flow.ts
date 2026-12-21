@@ -14,7 +14,13 @@
 export type FlowLanguage = 'java' | 'kotlin' | 'csharp' | 'typescript' | 'javascript' | 'php' | 'rust' | 'go';
 export const FLOW_LANGUAGES: readonly FlowLanguage[] = ['java', 'kotlin', 'csharp', 'typescript', 'javascript', 'php', 'rust', 'go'];
 
-export interface FlowSource { file: string; text: string; language: FlowLanguage }
+export interface FlowSource {
+      file: string;
+      text: string;
+      language: FlowLanguage;
+      /** Templates en otros archivos: `templateUrl` tal como está escrito → su texto; `''`: el template del propio archivo (`.vue`). */
+      markup?: Record<string, string>;
+}
 interface Source extends FlowSource { masked: string }
 interface Range { start: number; end: number }
 
@@ -30,6 +36,8 @@ export interface FlowMethod {
       isConstructor: boolean;
       body?: Range;
       expression?: Range;
+      /** Un atributo cuyo valor lleva funciones (`form = form(…, { action: () => … })`): su código se lee como el de un método, pero no es miembro. */
+      field?: boolean;
       /** Go: el nombre del receptor (`func (s *Servicio) …` → s). */
       receiver?: string;
       source: Source;
@@ -54,14 +62,15 @@ export interface FlowType {
 }
 
 export type FlowStep =
-      | { kind: 'call'; target: string; method: string; args: string; argc: number; create?: boolean; result?: string }
+      /** `waited`: quien llama espera el resultado (`await`, `firstValueFrom(…)`, `.block()`, `.join()`…): lo que el método dejó para "al emitir/resolver" ocurre antes de seguir. */
+      | { kind: 'call'; target: string; method: string; args: string; argc: number; create?: boolean; result?: string; waited?: boolean }
       | { kind: 'block'; type: 'alt' | 'opt' | 'loop'; branches: { cond: string; steps: FlowStep[] }[] }
       /**
        * Lo que hay dentro de una función pasada como argumento (`tap(res => …)`, `then(…)`, `subscribe(…)`, `onClick`…):
        * no lo ejecuta el método que se lee, sino quien la recibe. `deferred`: se sabe que es más tarde (al emitir, al
        * resolver, en un evento…): sus llamadas son asíncronas (`->>`).
        */
-      | { kind: 'block'; type: 'callback'; deferred: boolean; branches: { cond: string; steps: FlowStep[] }[] };
+      | { kind: 'block'; type: 'callback'; deferred: boolean; branches: { cond: string; steps: FlowStep[] }[]; /** La cadena que lo registra: `authApi.login().pipe`, `repo.cargar().then`, `setTimeout`. */ label?: string };
 
 // ─── Texto ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -106,6 +115,47 @@ export function maskCode(src: string, language: FlowLanguage): string {
 }
 
 /** El cierre de `(`, `[` o `{` en `open` (o el final). */
+/** Las etiquetas de un template (HTML, Angular, Vue o JSX) con sus atributos (los valores `{…}` de JSX completos). */
+function markupTags(text: string): { name: string; attrs: { name: string; value: string }[] }[] {
+      const out: { name: string; attrs: { name: string; value: string }[] }[] = [];
+      const tag = /<([A-Za-z][\w.:-]*)/g;
+      for (let match = tag.exec(text); match; match = tag.exec(text)) {
+            const attrs: { name: string; value: string }[] = [];
+            let i = match.index + match[0].length;
+            while (i < text.length) {
+                  while (i < text.length && /\s/.test(text[i])) i++;
+                  if (text[i] === '>' || text.startsWith('/>', i) || i >= text.length) break;
+                  const start = i;
+                  while (i < text.length && !/[\s=>]/.test(text[i]) && !text.startsWith('/>', i)) i++;
+                  const name = text.slice(start, i);
+                  if (!name) { i++; continue; }
+                  let value = '';
+                  while (i < text.length && /\s/.test(text[i])) i++;
+                  if (text[i] === '=') {
+                        i++;
+                        while (i < text.length && /\s/.test(text[i])) i++;
+                        const quote = text[i];
+                        if (quote === '"' || quote === "'") { const end = text.indexOf(quote, i + 1); value = text.slice(i + 1, end < 0 ? text.length : end); i = end < 0 ? text.length : end + 1; }
+                        else if (quote === '{') {
+                              let depth = 0, j = i;
+                              for (; j < text.length; j++) { if (text[j] === '{') depth++; else if (text[j] === '}' && --depth === 0) break; }
+                              value = text.slice(i, j + 1); i = j + 1;
+                        } else { const begin = i; while (i < text.length && !/[\s>]/.test(text[i])) i++; value = text.slice(begin, i); }
+                  }
+                  attrs.push({ name, value: value.trim() });
+            }
+            out.push({ name: match[1], attrs });
+            tag.lastIndex = Math.max(tag.lastIndex, i);
+      }
+      return out;
+}
+
+/** El nombre de un enlace sin la sintaxis del framework: `(salida)`, `[x]`, `@x.prevent`, `v-on:x`, `:x`, `on:x`, `onX` → comparable. */
+function bindingName(raw: string): string {
+      const name = raw.replace(/^(?:v-on:|v-bind:|on:|bind:|[@:])/, '').replace(/^[[(]+|[\])]+$/g, '').split('.')[0];
+      return /^[A-Za-z_$][\w$-]*$/.test(name) ? name.replace(/[-_]/g, '').toLowerCase() : '';
+}
+
 function matchClose(m: string, open: number, limit = m.length): number {
       const stack: string[] = [];
       for (let i = open; i < limit; i++) {
@@ -596,6 +646,8 @@ class SourceParser {
                         const method = this.method(type, start, end, undefined, statics);
                         if (method) { type.methods.push(method); continue; }
                   }
+                  const initializer = this.initializer(type, start, end, statics);
+                  if (initializer) type.methods.push(initializer);
                   this.field(type, start, end);
             }
             // Atributos asignados en el constructor: `this.repo = repo` (TypeScript, JavaScript, PHP).
@@ -612,6 +664,18 @@ class SourceParser {
                         type.fields.set(match[1], type_);
                   }
             }
+      }
+
+      /** Un atributo con funciones en su valor (TypeScript, JavaScript): lo que llaman se lee como un método con su nombre. */
+      private initializer(type: FlowType, start: number, end: number, statics: boolean): FlowMethod | undefined {
+            if (this.language !== 'typescript' && this.language !== 'javascript') return undefined;
+            const head = /^((?:(?:public|private|protected|readonly|static|override|accessor)\s+)*)(#?[A-Za-z_$][\w$]*)\s*[!?]?\s*(?::[^=]*?)?=(?![=>])/.exec(this.m.slice(start, end));
+            if (!head || !/=>|\bfunction\b/.test(this.m.slice(start + head[0].length, end))) return undefined;
+            const words = head[1].split(/\s+/).filter(Boolean);
+            return {
+                  name: head[2], owner: type.name, params: [], visibility: visibilityOf(words, head[2]), isStatic: statics || words.includes('static'),
+                  isConstructor: false, expression: { start: start + head[0].length, end }, source: this.source, at: start, field: true,
+            };
       }
 
       /**
@@ -897,11 +961,17 @@ export class FlowIndex {
       /** Función suelta → los archivos (participantes) que la declaran. */
       private readonly functionOwners = new Map<string, string[]>();
       private readonly stepsCache = new Map<FlowMethod, FlowStep[]>();
+      /** `componente#atributo` → los métodos que el template de otro componente le enlaza (`(salida)="m()"`, `@x="m"`, `onX={m}`). */
+      private readonly bindings = new Map<string, { type: string; method: string }[]>();
+      /** `Tipo.método` → los componentes que pueden llamarlo por un enlace de template. */
+      private readonly boundFrom = new Map<string, Set<string>>();
 
       constructor(sources: readonly FlowSource[]) {
             const pending: FlowMethod[] = [];
+            const read: Source[] = [];
             for (const raw of sources) {
                   const source: Source = { ...raw, masked: maskCode(raw.text, raw.language) };
+                  read.push(source);
                   let parser: SourceParser;
                   try { parser = new SourceParser(source).parse(); } catch { continue; }
                   for (const type of parser.types) {
@@ -939,6 +1009,78 @@ export class FlowIndex {
             // Los "atributos" de JavaScript sin tipo (`?pedido`): el tipo con ese nombre.
             for (const type of this.types.values()) for (const [name, value] of type.fields) if (value.startsWith('?')) { const guess = this.guess(value.slice(1)); if (guess) type.fields.set(name, guess); else type.fields.delete(name); }
             for (const type of this.types.values()) type.attributes = (type.attributes ?? []).map(item => ({ name: item.name, type: type.fields.get(item.name) ?? (item.type?.startsWith('?') ? undefined : item.type) }));
+            this.link(read);
+      }
+
+      /**
+       * Los enlaces de los templates, sin conocer el framework: en un template (el de un `@Component`, el `<template>` de un
+       * `.vue` o el JSX de un método), una etiqueta que es un componente del proyecto (por su `selector` o por el nombre
+       * importado) con un atributo cuyo valor nombra un método del dueño del template: el hijo puede llamar a ese método
+       * por ese atributo (`(salida)` y `salida.emit()`, `@x` y `emit('x')`, `onX={m}` y `props.onX()`).
+       */
+      private link(sources: readonly Source[]): void {
+            const selectors = new Map<string, string>();
+            const views: { owner: string; text: string }[] = [];
+            for (const source of sources) {
+                  const m = source.masked;
+                  for (const match of m.matchAll(/@Component\s*\(\s*\{/g)) {
+                        const open = match.index! + match[0].length - 1;
+                        const close = matchClose(m, open);
+                        const owner = /^[^{]*?\bclass\s+([A-Za-z_$][\w$]*)/.exec(m.slice(close + 1, close + 400))?.[1];
+                        if (!owner || close < 0) continue;
+                        const meta = source.text.slice(open, close);
+                        for (const selector of (/\bselector\s*:\s*['"`]([^'"`]+)/.exec(meta)?.[1] ?? '').split(',')) if (/^[a-z][\w-]*$/i.test(selector.trim())) selectors.set(selector.trim().toLowerCase(), owner);
+                        const inline = /\btemplate\s*:\s*`([\s\S]*?)`/.exec(meta)?.[1];
+                        if (inline) views.push({ owner, text: inline });
+                        const url = /\btemplateUrl\s*:\s*['"`]([^'"`]+)/.exec(meta)?.[1];
+                        if (url && source.markup?.[url]) views.push({ owner, text: source.markup[url] });
+                  }
+                  const own = source.markup?.[''];
+                  const module = [...this.types.values()].find(type => type.source === source && type.module);
+                  if (own && module) views.push({ owner: module.name, text: own });
+                  // JSX: el `return (<…/>)` de un método o componente función.
+                  for (const type of this.types.values()) {
+                        if (type.source !== source) continue;
+                        for (const method of type.methods) {
+                              const range = method.body ?? method.expression;
+                              const text = range && source.text.slice(range.start, range.end);
+                              if (text && /<[A-Z]/.test(text)) views.push({ owner: type.name, text });
+                        }
+                  }
+            }
+            const byFile = new Map([...this.types.values()].filter(type => type.module).map(type => [bindingName(type.name), type.name]));
+            const component = (tag: string): string | undefined => {
+                  const angular = selectors.get(tag.toLowerCase());
+                  if (angular) return angular;
+                  if (!/[A-Z-]/.test(tag)) return undefined;
+                  const pascal = tag.split(/[-_.]/).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+                  // Un archivo `.vue` (o de un componente) con otro estilo de nombre: `login-form.vue` para `<LoginForm>`.
+                  return [tag, pascal].find(name => this.types.has(name) || this.functionOwner(name)) ?? byFile.get(bindingName(tag));
+            };
+            for (const view of views) {
+                  for (const tag of markupTags(view.text)) {
+                        const child = component(tag.name);
+                        if (!child || child === view.owner) continue;
+                        for (const attr of tag.attrs) {
+                              const name = bindingName(attr.name);
+                              const value = attr.value.replace(/^\{|\}$/g, '');
+                              const method = [...value.matchAll(/(?:this\.)?([A-Za-z_$][\w$]*)\s*(?=\(|$)/g)].map(item => this.method(view.owner, item[1])).find(Boolean);
+                              if (!name || !method) continue;
+                              const key = `${child}#${name}`;
+                              const list = this.bindings.get(key) ?? [];
+                              if (!list.some(item => item.type === view.owner && item.method === method.name)) list.push({ type: view.owner, method: method.name });
+                              this.bindings.set(key, list);
+                              const from = this.boundFrom.get(`${view.owner}.${method.name}`) ?? new Set<string>();
+                              from.add(child);
+                              this.boundFrom.set(`${view.owner}.${method.name}`, from);
+                        }
+                  }
+            }
+      }
+
+      /** Los métodos que el componente `component` llama al invocar su atributo `attribute` (`salida.emit()`, `emit('x')`, `props.onX()`). */
+      bound(component: string, attribute: string): readonly { type: string; method: string }[] {
+            return this.bindings.get(`${component}#${bindingName(attribute)}`) ?? [];
       }
 
       /** El archivo que declara la función suelta `name`, si es uno solo. */
@@ -1060,10 +1202,12 @@ export class FlowIndex {
             const targets = new Set([typeName, ...this.ancestors(typeName).filter(parent => this.types.get(parent)?.methods.some(method => method.name === name))]);
             const mention = new RegExp(`(?:^|[^\\w$])${name.replace(/[$]/g, '\\$')}\\s*[({]`);
             const out: FlowMethod[] = [];
+            const via = this.boundFrom.get(`${typeName}.${name}`);
             for (const type of this.types.values()) {
                   for (const method of type.methods) {
                         const range = method.body ?? method.expression;
-                        if (!range || !mention.test(method.source.masked.slice(range.start, range.end))) continue;
+                        const bound = via && (via.has(type.name) || via.has(method.name));
+                        if (!range || (!bound && !mention.test(method.source.masked.slice(range.start, range.end)))) continue;
                         if (this.calls(method).some(call => call.method === name && targets.has(call.target))) out.push(method);
                   }
             }
@@ -1443,8 +1587,15 @@ class Walker {
             }
             // Los argumentos que son funciones (y la lambda final de Kotlin o Java): su código lo ejecuta quien la recibe.
             const plain: FlowStep[] = [], callback: FlowStep[] = [];
-            for (const arg of this.topArgs(args)) (this.isFunction(arg) ? callback : plain).push(...this.expr(arg.start, arg.end));
-            if (lambda) callback.push(...this.lambda(lambda.start, lambda.end));
+            const chain = this.chain(receiver, name);
+            // La cadena que envuelve a esta llamada, si es un argumento directo suyo (`tap(…)` dentro de `….pipe(…)`).
+            const outer = this.enclosing.at(-1);
+            const wrapped = !receiver && outer && this.topArgs(outer.args).some(arg => !this.m.slice(arg.start, nameStart).trim());
+            this.enclosing.push({ label: chain, args });
+            try {
+                  for (const arg of this.topArgs(args)) (this.isFunction(arg) ? callback : plain).push(...this.expr(arg.start, arg.end));
+                  if (lambda) callback.push(...this.lambda(lambda.start, lambda.end));
+            } finally { this.enclosing.pop(); }
             this.pendingElement = previous;
             // `map`, `forEach`… sobre una lista: un bucle, ahora. Sobre un Observable, una promesa…: más tarde (al emitir).
             const later = DEFERRED_TYPE.test((raw ?? '').replace(/^readonly\s+/, ''));
@@ -1454,16 +1605,55 @@ class Walker {
                   return;
             }
             out.push(...plain);
+            const via = target && this.index.method(target, name) ? [] : this.viaTemplate(name, receiver, args);
+            if (via.length) { out.push(...via); return; }
             const skip = target && !create && NOISE.has(name) && !this.index.method(target, name);
-            if (target && !skip) out.push({ kind: 'call', target, method: create ? 'new' : name, args: this.text(args), argc: this.argc(args), ...(create ? { create } : {}) });
+            if (target && !skip) out.push({ kind: 'call', target, method: create ? 'new' : name, args: this.text(args), argc: this.argc(args), ...(create ? { create } : {}), ...(this.waited(receiver?.start ?? nameStart, args.end) ? { waited: true } : {}) });
             if (callback.length) {
                   // Un método del proyecto que recibe una función: se ve dentro de su cuerpo (se expande); aquí, sin marco.
                   const own = target && this.index.method(target, name);
                   if (own) { out.push(...callback); return; }
                   const when = DEFERRED[name] ?? (iterates ? 'al emitir' : undefined);
                   const deferred = !!when || later || /^on[A-Z]/.test(name);
-                  out.push({ kind: 'block', type: 'callback', deferred, branches: [{ cond: `${when ?? (/^on[A-Z]/.test(name) ? 'al ocurrir el evento' : 'callback')}: ${name}()`, steps: callback }] });
+                  out.push({ kind: 'block', type: 'callback', deferred, label: wrapped ? outer!.label : chain, branches: [{ cond: `${when ?? (/^on[A-Z]/.test(name) ? 'al ocurrir el evento' : 'callback')}: ${name}()`, steps: callback }] });
             }
+      }
+
+      /**
+       * Invocar lo que el template de otro componente enlazó a este: `this.salida.emit(…)` (Angular), `emit('x', …)` o
+       * `this.$emit('x', …)` (Vue), `props.onX(…)` o `onX(…)` con la prop desestructurada (React): llamadas al método enlazado.
+       */
+      private viaTemplate(name: string, receiver: Range | undefined, args: Range): Call[] {
+            const subject = receiver ? this.text_.slice(receiver.start, receiver.end).trim() : '';
+            let attribute: string | undefined, rest = args;
+            if ((name === 'emit' || name === '$emit') && (!subject || /^(?:this|vm|ctx|context)$/.test(subject))) {
+                  const literal = /^\s*(['"`])([^'"`]+)\1\s*,?/.exec(this.text_.slice(args.start, args.end));
+                  if (literal) { attribute = literal[2]; rest = { start: args.start + literal[0].length, end: args.end }; }
+            } else if (name === 'emit' && subject) attribute = subject.split(/[.?!]+/).filter(Boolean).pop();
+            else if (!subject || /^(?:this\.)?props$/.test(subject)) attribute = name;
+            if (!attribute) return [];
+            const found = [...this.index.bound(this.owner, attribute), ...(this.method.name !== this.owner ? this.index.bound(this.method.name, attribute) : [])];
+            return found.map(item => ({ kind: 'call' as const, target: item.type, method: item.method, args: this.text(rest), argc: this.argc(rest) }));
+      }
+
+      /** Las llamadas cuyos argumentos se están leyendo (la de más adentro al final). */
+      private readonly enclosing: { label: string; args: Range }[] = [];
+
+      /** La cadena de una llamada, corta: `this.authApi\n.login({ … })` + `pipe` → `authApi.login().pipe`. */
+      private chain(receiver: Range | undefined, name: string): string {
+            let subject = receiver ? this.m.slice(receiver.start, receiver.end) : '';
+            for (let before = ''; before !== subject;) { before = subject; subject = subject.replace(/\([^()]*\)/g, '()').replace(/\{[^{}]*\}/g, '').replace(/<[^<>]*>/g, ''); }
+            subject = subject.replace(/\s+/g, '').replace(/^(?:this\.|\$this->|self\.|\$)/, '').replace(/[[\]]/g, '');
+            const text = `${subject}${subject ? '.' : ''}${name}`;
+            return text.length > 40 ? `…${text.slice(-39)}` : text;
+      }
+
+      /** Si se espera el resultado de la llamada entre `from` y el `)` en `close`: `await x()`, `firstValueFrom(x())`, `x().block()`, `x().join()`, `x().await`… */
+      private waited(from: number, close: number): boolean {
+            const before = this.m.slice(Math.max(0, from - 40), from);
+            const after = this.m.slice(close + 1, close + 40);
+            return /\bawait\s*$|\b(?:firstValueFrom|lastValueFrom|runBlocking|block_on)\s*\(\s*$/.test(before)
+                  || /^\s*[?!]*\.\s*(?:await|toPromise|block|blockFirst|blockLast|blockOptional|join|get|Wait|GetAwaiter|Result)\b/.test(after);
       }
 
       /** Los argumentos de primer nivel de una llamada (separados por comas fuera de paréntesis, corchetes y llaves). */
@@ -1647,7 +1837,7 @@ export function shortType(raw: string | undefined): string {
  * `EstrategiaPago`), y si no, el nombre del método (`getTotal` → `total`). Sin `return` con valor, nada.
  */
 export function returnLabel(method: FlowMethod, index?: FlowIndex): string | undefined {
-      if (method.isConstructor || method.script) return undefined;
+      if (method.isConstructor || method.script || method.field) return undefined;
       const typed = shortType(method.returns);
       if (typed) return typed;
       if (!['javascript', 'typescript', 'php'].includes(method.source.language)) return undefined;
@@ -1703,7 +1893,7 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
       const order: string[] = [];
       const touch = (type: string, method?: FlowMethod) => {
             if (!participants.has(type)) { participants.set(type, new Set()); order.push(type); }
-            if (method && !method.isConstructor && !index.types.get(type)?.module) participants.get(type)!.add(memberText(method));
+            if (method && !method.isConstructor && !method.field && !index.types.get(type)?.module) participants.get(type)!.add(memberText(method));
       };
       const clean = (text: string, limit: number) => {
             const one = text.replace(/\s+/g, ' ').replace(/@/g, '').trim();
@@ -1727,7 +1917,7 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
                         const type = step.type === 'callback' ? 'opt' : step.type === 'alt' && regions.length === 1 ? 'opt' : step.type;
                         const target = step.type === 'callback' && step.deferred ? later : out;
                         regions.forEach((region, index_) => {
-                              if (index_ === 0) target.push(`${indent}${type} [${clean(region.cond, 70)}]`);
+                              if (index_ === 0) target.push(`${indent}${type}${step.type === 'callback' && step.label ? ` ${step.label}` : ''} [${clean(region.cond, 70)}]`);
                               else target.push(region.cond === 'else' ? `${indent}else` : `${indent}else [${clean(region.cond, 70)}]`);
                               target.push(...region.inner);
                         });
@@ -1742,6 +1932,8 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
                   }
                   const handler = handlerOf(index, step.target, step.method, options);
                   const method = index.method(handler, step.method, step.argc) ?? index.method(step.target, step.method, step.argc);
+                  // Un atributo con funciones (`loginForm = form(…)`) no se llama: leerlo no ejecuta su código.
+                  if (method?.field) continue;
                   touch(handler, method);
                   out.push(`${indent}${caller} ${arrow} ${handler}: ${step.method}(${clean(step.args, 40)})${linkable(index, handler, method) ? ' @method' : ''}`);
                   const key = methodKey(handler, step.method);
@@ -1752,8 +1944,9 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
                   // Toda llamada vuelve (también las `void`, sin texto): así se ve dónde sigue la secuencia.
                   const back = method && returnLabel(method, index);
                   if (handler !== caller && arrow === '->') out.push(`${indent}${handler} --> ${caller}${back ? `: ${clean(step.result ?? back, 40)}` : ''}`);
-                  // Lo que ese método dejó para más tarde (`tap`, `then`, `subscribe`…): ocurre después de que devuelve.
-                  later.push(...after);
+                  // Lo que ese método dejó para más tarde (`tap`, `then`, `subscribe`…): ocurre después de que devuelve; si
+                  // quien llama lo espera (`await`, `firstValueFrom`…), ahí mismo, antes de seguir.
+                  (step.waited ? out : later).push(...after);
             }
       };
 
@@ -1790,6 +1983,10 @@ function declarations(index: FlowIndex, order: readonly string[], participants: 
 /** El mensaje con el que el actor empieza: `crear(dto) @method`, o `ejecutar main.js` para el código suelto de un archivo. */
 function entry(index: FlowIndex, type: string, root: FlowMethod): string {
       if (root.script) return `ejecutar ${index.types.get(type)?.module ?? type}`;
+      if (root.field) {
+            const value = root.expression ? root.source.text.slice(root.expression.start, root.expression.end) : '';
+            return `${/\b(?:form|useForm|FormGroup|group|createForm)\s*[(<]|\bsubmi(?:t|ssion)\b/i.test(value) ? 'enviar' : 'usar'} ${root.name}`;
+      }
       return `${root.name}(${root.params.filter(param => param.name !== 'self').map(param => param.name.replace(/^_/, '')).join(', ')})${linkable(index, type, root) ? ' @method' : ''}`;
 }
 
@@ -1813,7 +2010,7 @@ export function communicationCode(index: FlowIndex, start: { type: string; metho
       const order: string[] = [];
       const touch = (type: string, method?: FlowMethod) => {
             if (!participants.has(type)) { participants.set(type, new Set()); order.push(type); }
-            if (method && !method.isConstructor && !index.types.get(type)?.module) participants.get(type)!.add(memberText(method));
+            if (method && !method.isConstructor && !method.field && !index.types.get(type)?.module) participants.get(type)!.add(memberText(method));
       };
       const clean = (text: string, limit: number) => { const one = text.replace(/\s+/g, ' ').replace(/@/g, '').trim(); return one.length > limit ? `${one.slice(0, limit - 1)}…` : one; };
       const root = index.method(start.type, start.method);

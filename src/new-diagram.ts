@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { PROJECT_TYPES } from './templates';
 import { DiagramEditorProvider } from './diagram-editor';
 import { CREATABLE_DIAGRAMS, DIAGRAM_EXTENSION, NEW_DIAGRAMS } from './diagram-types';
-import { createProject, createProjectDiagram, createNodesFromCode, createUmlNode, insideTad, realOf } from './tad-project';
+import { createProject, createProjectDiagram, createNodesFromCode, createUmlNode, insideTad, isNodeFile, realOf } from './tad-project';
 import { pickLanguages } from './class-languages';
 
 /**
@@ -28,7 +28,11 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
             ...CREATABLE_DIAGRAMS.map(diagram => vscode.commands.registerCommand(newProjectDiagramCommand(diagram.type), async (uri?: vscode.Uri) => {
                   const folder = await targetFolder(uri);
                   if (!folder) { if (!inUseCases(uri)) void vscode.window.showWarningMessage('Abre una carpeta para crear el diagrama.'); return; }
-                  await open(await createProjectDiagram(folder, diagram.type));
+                  // Clic derecho sobre un diagrama del proyecto: el nuevo va dentro de él.
+                  const clicked = uri?.with({ fragment: '' });
+                  const parent = clicked && !uri?.fragment && insideTad(clicked) && /\.(tad|tadiagram)$/i.test(clicked.path) && !isNodeFile(clicked) ? clicked : undefined;
+                  await open(await createProjectDiagram(folder, diagram.type, parent));
+                  if (parent) await vscode.commands.executeCommand('techArchitect.projects.refresh');
             })),
             vscode.commands.registerCommand('techArchitect.newDiagram', async (uri?: vscode.Uri) => {
                   const picked = await vscode.window.showQuickPick(

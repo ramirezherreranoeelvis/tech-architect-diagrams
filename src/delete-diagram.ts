@@ -8,7 +8,7 @@ import { askRemoveFromDiagrams, classOfFile } from './class-file-sync';
 import * as path from 'node:path';
 import { selectedInProjects } from './projects-view';
 import { resolveEntry, sourceEntries } from './sql-source';
-import { PROJECT_FOLDER, insideTad, mirrorOf, projectOf, readCode } from './tad-project';
+import { PROJECT_FOLDER, childDiagramsFolder, insideTad, mirrorOf, projectOf, readCode } from './tad-project';
 
 /**
  * "Eliminar" (o Supr) en Proyectos, todo a la papelera:
@@ -100,6 +100,11 @@ async function deleteEntries(targets: vscode.Uri[]): Promise<void> {
       for (const item of items) {
             try { await trash(item.uri, item.folder); }
             catch (error) { void vscode.window.showErrorMessage(`No se pudo eliminar ${vscode.workspace.asRelativePath(item.uri)}: ${(error as Error).message}`); continue; }
+            // Un diagrama con diagramas dentro: se van con él.
+            if (!item.folder && /\.(tad|tadiagram)$/i.test(item.uri.path)) {
+                  const inside = childDiagramsFolder(item.uri);
+                  if (await vscode.workspace.fs.stat(inside).then(() => true, () => false)) await trash(inside, true).catch(() => undefined);
+            }
             // Un archivo de clase: luego se pregunta si quitarla también de los diagramas que la usan.
             const name = item.folder ? undefined : classOfFile(item.uri);
             if (name) classes.push(name);

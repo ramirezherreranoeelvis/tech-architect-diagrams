@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { log, parseObject, replaceDocument } from './diagram-editor';
-import { insideTad, mirrorOf, projectOf, realOf } from './tad-project';
+import { childDiagramsFolder, insideTad, isProjectDiagram, mirrorOf, projectOf, realOf } from './tad-project';
 
 /**
  * Instancias de un diagrama: Ctrl+C / Ctrl+V en Proyectos copia un diagrama como **instancia** de él, que queda
@@ -123,6 +123,8 @@ async function freeName(folder: vscode.Uri, name: string): Promise<vscode.Uri> {
 /** La carpeta donde se pega: la del elemento elegido; un diagrama de proyecto va a la copia de `.tad` de esa carpeta. */
 async function pasteFolder(target: vscode.Uri, copied: vscode.Uri): Promise<vscode.Uri> {
       const clean = target.with({ fragment: '' });
+      // Sobre un diagrama del proyecto: dentro de él (su carpeta `X.<tipo>.diagrams`), venga de donde venga.
+      if (isProjectDiagram(target)) return childDiagramsFolder(clean);
       const isFolder = await vscode.workspace.fs.stat(clean).then(stat => (stat.type & vscode.FileType.Directory) !== 0, () => false);
       const folder = isFolder ? clean : vscode.Uri.joinPath(clean, '..');
       if (!insideTad(copied)) return insideTad(folder) ? realOf(folder) : folder;

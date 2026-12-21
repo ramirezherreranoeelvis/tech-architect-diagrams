@@ -8,7 +8,7 @@ import * as path from 'path';
 import { log } from './diagram-editor';
 import { NEW_DIAGRAMS, typeFromFileName } from './diagram-types';
 import { SOURCE_FILE, configOf, findSourceConfigs, sourceTemplate, type SourceConfig } from './source-config';
-import { PROJECT_FOLDER, diagramElements, insideTad, isNodeFile, mirrorOf, projectOf, readCode, readManifest, realOf, type DiagramElement, type TadProject } from './tad-project';
+import { PROJECT_FOLDER, childDiagramsFolder, childFolderOwner, isProjectDiagram, diagramElements, insideTad, isNodeFile, mirrorOf, projectOf, readCode, readManifest, realOf, type DiagramElement, type TadProject } from './tad-project';
 
 /**
  * "Proyectos" en la barra izquierda (contenedor TechArchitect): un explorador como el de VS Code que solo
@@ -143,11 +143,18 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                               return;
                         }
                         const folder = await isFolder(target) ? target : vscode.Uri.joinPath(target, '..');
+                        // Sobre un diagrama del proyecto, los diagramas van dentro de él (su carpeta `X.<tipo>.diagrams`).
+                        const inside = isProjectDiagram(target) ? childDiagramsFolder(target) : undefined;
                         const pasted: vscode.Uri[] = [];
                         if (clipboard.cut) {
                               const edit = new vscode.WorkspaceEdit();
+                              if (inside) await vscode.workspace.fs.createDirectory(inside);
                               for (const item of clipboard.uris) {
-                                    const to = vscode.Uri.joinPath(folder, path.posix.basename(item.path));
+                                    // (No dentro de sí mismo ni de uno de sus propios diagramas de dentro.)
+                                    const own = childDiagramsFolder(item).path;
+                                    const into = inside && /\.(tad|tadiagram)$/i.test(item.path) && item.toString() !== target.with({ fragment: '' }).toString()
+                                          && inside.path !== own && !inside.path.startsWith(`${own}/`) ? inside : folder;
+                                    const to = vscode.Uri.joinPath(into, path.posix.basename(item.path));
                                     if (to.toString() === item.toString()) continue;
                                     edit.renameFile(item, to, { overwrite: false, ignoreIfExists: false });
                                     pasted.push(to);
@@ -517,7 +524,9 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                         const type = typeFromFileName(uri);
                         item.label = type ? name.slice(0, -(type.length + '..tad'.length)) : name.replace(/\.(tad|tadiagram)$/i, '');
                         item.description = NEW_DIAGRAMS.find(diagram => diagram.type === type)?.title;
-                        item.collapsibleState = elements && !elements.length || type === 'folder' ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed;
+                        const nested = this.nested.has(uri.toString());
+                        item.collapsibleState = !nested && (elements && !elements.length || type === 'folder') ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed;
+                        if (nested) item.tooltip = `${item.tooltip}\nTiene diagramas dentro (en ${path.posix.basename(childDiagramsFolder(uri).path)}).`;
                         item.contextValue = `${diagramContext(name)} project-diagram`;
                         item.iconPath = this.icon('diagram');
                         this.markRole(item, uri);
@@ -593,7 +602,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   const elements = diagramElements(code);
                   this.elements.set(parent.toString(), elements);
                   if (isNodeFile(parent)) return (elements[0]?.parts ?? []).map((_, index) => parent.with({ fragment: `part:0:${index}` }));
-                  return typeFromFileName(parent) === 'folder' ? [] : elements.map((_, index) => parent.with({ fragment: `element:${index}` }));
+                  const inside = await this.childDiagrams(parent);
+                  return [...inside, ...(typeFromFileName(parent) === 'folder' ? [] : elements.map((_, index) => parent.with({ fragment: `element:${index}` })))];
             }
 
             await this.configList();
@@ -609,7 +619,9 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   for (const [name, type] of entries) {
                         const uri = vscode.Uri.joinPath(parent, name);
                         const folder = (type & vscode.FileType.Directory) !== 0;
-                        if (folder ? name === PROJECT_FOLDER || SKIPPED_FOLDERS.has(name) || (visible && !visible.has(uri.toString())) : !this.shows(name, uri)) continue;
+                        // Con el filtro, solo las carpetas con algo visible; las vacías sí (recién creadas: para llenarlas).
+                        const hidden = folder && visible && !visible.has(uri.toString()) && !await isEmptyFolder(uri);
+                        if (folder ? name === PROJECT_FOLDER || SKIPPED_FOLDERS.has(name) || hidden : !this.shows(name, uri)) continue;
                         listed.push({ uri, name, folder });
                         names.add(name.toLowerCase());
                   }
@@ -620,9 +632,11 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             if (mirror) {
                   const entries = await vscode.workspace.fs.readDirectory(mirror).then(value => value, () => [] as [string, vscode.FileType][]);
                   const atTop = samePath(mirror) === samePath(project.tad);
+                  const siblings = entries.map(([name]) => name);
                   for (const [name, type] of entries) {
                         const uri = vscode.Uri.joinPath(mirror, name);
                         const folder = (type & vscode.FileType.Directory) !== 0;
+                        if (folder && childFolderOwner(name, siblings)) continue;
                         if (folder ? names.has(name.toLowerCase()) || name === PROJECT_FOLDER || name === NODES_GROUP || GENERAL_KINDS.some(item => item.folder === name) || isUseCasesFolder(mirror) : !isDiagram(name) || (atTop && !typeFromFileName(uri) && !isNodeFile(uri))) continue;
                         listed.push({ uri, name, folder });
                   }
@@ -633,7 +647,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             for (const child of listed) {
                   this.kinds.set(child.uri.toString(), child.folder ? vscode.FileType.Directory : vscode.FileType.File);
                   if (child.folder && !insideTad(child.uri)) await this.noteProject(child.uri);
-                  if (!child.folder && insideTad(child.uri)) this.elements.set(child.uri.toString(), diagramElements((await readCode(child.uri)).code));
+                  if (!child.folder && insideTad(child.uri)) { this.elements.set(child.uri.toString(), diagramElements((await readCode(child.uri)).code)); await this.noteNested(child.uri); }
                   if (!child.folder && this.sourceNode(child.uri)) {
                         if ((await readContents(child.uri)).length) this.useCaseFolderMode.add(child.uri.toString()); else this.useCaseFolderMode.delete(child.uri.toString());
                         // Sin lugar en ningún diagrama (ni relaciones) y sin contenido: nada que desplegar.
@@ -645,6 +659,30 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             listed.sort((a, b) => Number(b.folder) - Number(a.folder) || Number(insideTad(b.uri)) - Number(insideTad(a.uri))
                   || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
             return listed.map(child => child.uri);
+      }
+
+      /** Los diagramas de proyecto que tienen diagramas dentro (su carpeta `X.<tipo>.diagrams` no está vacía). */
+      private readonly nested = new Set<string>();
+
+      /** Anota si el diagrama tiene diagramas dentro. */
+      private async noteNested(diagram: vscode.Uri): Promise<void> {
+            if (!isDiagram(path.posix.basename(diagram.path)) || isNodeFile(diagram)) return;
+            const entries = await vscode.workspace.fs.readDirectory(childDiagramsFolder(diagram)).then(value => value, () => [] as [string, vscode.FileType][]);
+            if (entries.some(([name, type]) => (type & vscode.FileType.File) !== 0 && isDiagram(name))) this.nested.add(diagram.toString()); else this.nested.delete(diagram.toString());
+      }
+
+      /** Los diagramas de dentro de un diagrama del proyecto, en orden. */
+      private async childDiagrams(diagram: vscode.Uri): Promise<vscode.Uri[]> {
+            const entries = await vscode.workspace.fs.readDirectory(childDiagramsFolder(diagram)).then(value => value, () => [] as [string, vscode.FileType][]);
+            const out: vscode.Uri[] = [];
+            for (const [name] of entries.filter(([name, type]) => (type & vscode.FileType.File) !== 0 && isDiagram(name)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))) {
+                  const uri = vscode.Uri.joinPath(childDiagramsFolder(diagram), name);
+                  this.kinds.set(uri.toString(), vscode.FileType.File);
+                  this.elements.set(uri.toString(), diagramElements((await readCode(uri)).code));
+                  await this.noteNested(uri);
+                  out.push(uri);
+            }
+            return out;
       }
 
       /** El proyecto (`.tad` más cercano) de una carpeta real, una vez por actualización. */
@@ -1015,6 +1053,11 @@ interface ProjectsFilter {
 }
 
 const FILTER_KEY = 'techArchitect.projects.filter';
+/** Si la carpeta no tiene nada (ni archivos ni subcarpetas). */
+async function isEmptyFolder(folder: vscode.Uri): Promise<boolean> {
+      return vscode.workspace.fs.readDirectory(folder).then(entries => entries.length === 0, () => false);
+}
+
 const DEFAULT_FILTER: ProjectsFilter = { types: ['*'], allFolders: true };
 const SKIPPED_FOLDERS = new Set(['node_modules', '.git', '.angular', '.gradle', '.idea', '.next', '.nuxt', '.venv', '__pycache__', 'dist', 'out', 'target', 'build', 'bin', 'obj', 'coverage']);
 const EXCLUDE = `**/{${[...SKIPPED_FOLDERS].join(',')}}/**`;
