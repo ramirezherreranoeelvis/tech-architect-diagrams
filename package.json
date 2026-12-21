@@ -2,7 +2,7 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.129",
+  "version": "0.0.130",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -267,6 +267,11 @@
       {
         "command": "techArchitect.projects.revealInOS",
         "title": "Mostrar en el Explorador de archivos",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.projects.openInTerminal",
+        "title": "Abrir en terminal integrado",
         "category": "TechArchitect"
       },
       {
@@ -757,6 +762,10 @@
           "when": "false"
         },
         {
+          "command": "techArchitect.projects.openInTerminal",
+          "when": "false"
+        },
+        {
           "command": "techArchitect.projects.copyPath",
           "when": "false"
         },
@@ -1023,6 +1032,11 @@
           "command": "techArchitect.projects.revealInOS",
           "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
           "group": "4_reveal@2"
+        },
+        {
+          "command": "techArchitect.projects.openInTerminal",
+          "when": "view == techArchitect.projects && viewItem != element && viewItem != part && !(viewItem =~ /^(uc-|use-cases|general-nodes)/)",
+          "group": "4_reveal@3"
         },
         {
           "command": "techArchitect.projects.copyPath",

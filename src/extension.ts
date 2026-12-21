@@ -36,6 +36,8 @@ export function activate(context: vscode.ExtensionContext): void {
             // Menú contextual de Proyectos: lo mismo que en el explorador de VS Code.
             vscode.commands.registerCommand('techArchitect.projects.revealInExplorer', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('revealInExplorer', uri)),
             vscode.commands.registerCommand('techArchitect.projects.revealInOS', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('revealFileInOS', uri)),
+            // Como "Abrir en terminal integrado" del explorador: en la carpeta, o en la carpeta del archivo.
+            vscode.commands.registerCommand('techArchitect.projects.openInTerminal', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('openInIntegratedTerminal', uri)),
             vscode.commands.registerCommand('techArchitect.projects.copyPath', (uri?: vscode.Uri) => uri && vscode.env.clipboard.writeText(uri.fsPath)),
             vscode.commands.registerCommand('techArchitect.projects.copyRelativePath', (uri?: vscode.Uri) => uri && vscode.env.clipboard.writeText(vscode.workspace.asRelativePath(uri, false))),
             vscode.commands.registerCommand('techArchitect.diagram.showSource', (uri?: vscode.Uri) => {
