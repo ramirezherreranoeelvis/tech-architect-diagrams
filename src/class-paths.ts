@@ -36,6 +36,13 @@ async function diagramJson(diagram: vscode.Uri): Promise<Record<string, unknown>
       try { const value = JSON.parse(text) as unknown; return value && typeof value === 'object' ? value as Record<string, unknown> : undefined; } catch { return undefined; }
 }
 
+/** Si una de esas clases se desvinculó a propósito de su archivo (`"Cliente": false`): no se busca por su nombre. */
+export async function classFileUnlinked(diagram: vscode.Uri, names: readonly string[]): Promise<boolean> {
+      if (!/\.(tad|tadiagram)$/i.test(diagram.path)) return false;
+      const value = (await diagramJson(diagram))?.[CLASS_FILES_KEY] as Record<string, unknown> | undefined;
+      return !!value && typeof value === 'object' && names.some(name => value[name] === false);
+}
+
 /** El archivo guardado en el diagrama para alguno de esos nombres, si existe en el disco. */
 export async function storedClassFile(diagram: vscode.Uri, names: readonly string[]): Promise<vscode.Uri | undefined> {
       if (!/\.(tad|tadiagram)$/i.test(diagram.path)) return undefined;

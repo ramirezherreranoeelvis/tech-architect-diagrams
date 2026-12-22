@@ -191,6 +191,11 @@ class TypeBuilder {
             for (const type of [...params.map(param => param.type ?? ''), returns ?? '']) typeNames(type).forEach(found => this.uses.add(found));
             this.use(body);
       }
+      /** Un constructor escrito: con el nombre del tipo y sin retorno, como en UML (`+Cliente(nombre: string)`). */
+      construct(visibility: string, params: readonly Param[]): void {
+            this.method(visibility, this.name, params, undefined, {});
+            this.methods[this.methods.length - 1].isConstructor = true;
+      }
       build(): CodeType {
             this.fields.delete(this.name);
             for (const type of [this.name, ...this.fields]) this.uses.delete(type);
@@ -501,6 +506,7 @@ function scriptBody(body: string, builder: TypeBuilder, isInterface: boolean, la
                   if (name === 'constructor') {
                         for (const param of params) if (param.promoted) builder.attribute(param.visibility!, param.name, param.type, !param.optional);
                         for (const param of params) if (param.type) builder.use(param.type);
+                        if (statement.block !== undefined && !isInterface) builder.construct(visibility, params);
                         bodies.push({ body: statement.block ?? '', params, constructor: true });
                         continue;
                   }
@@ -598,6 +604,7 @@ function phpBody(body: string, builder: TypeBuilder, isInterface: boolean): void
                   if (fn[2] === '__construct') {
                         for (const param of params) if (param.promoted) builder.attribute(param.visibility!, param.name, param.type, !param.optional);
                         builder.use(`${params.map(param => param.type ?? '').join(' ')} ${segment.block ?? ''}`);
+                        if (segment.block !== undefined) builder.construct(/private/.test(fn[1]) ? '-' : /protected/.test(fn[1]) ? '#' : '+', params);
                         continue;
                   }
                   if (fn[2].startsWith('__')) continue;
@@ -704,6 +711,7 @@ function pythonBody(lines: readonly string[], builder: TypeBuilder, dataclass: b
                               isAbstract: decorators.some(decorator => /abstractmethod/.test(decorator)) || builder.kind === 'interface',
                         }, body);
                   } else builder.use(`${params.map(param => param.type ?? '').join(' ')} ${body}`);
+                  if (name === '__init__') builder.construct('+', params);
                   decorators = [];
                   k = end - 1;
                   continue;
@@ -766,10 +774,14 @@ function readKotlin(source: string): CodeType[] {
             if (constructorKeyword) i += constructorKeyword[0].length;
             if (text[i] === '(') {
                   const close = matching(text, i, '(', ')');
+                  const primary: Param[] = [];
                   for (const part of splitTop(text.slice(i + 1, close), ',')) {
                         const param = /^((?:(?:private|protected|internal|public|override|open)\s+)*)(val|var)?\s*([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*(=.*)?$/s.exec(part);
+                        if (param) primary.push({ name: param[3], type: param[4].trim() });
                         if (param?.[2]) builder.attribute(/private/.test(param[1]) ? '-' : /protected/.test(param[1]) ? '#' : /internal/.test(param[1]) ? '~' : '+', param[3], param[4].trim(), true);
                   }
+                  // El de una `data class` son sus componentes: ya se ven como atributos.
+                  if (primary.length && (kind === 'class' || kind === 'abstract')) builder.construct(/private/.test(constructorKeyword?.[0] ?? '') ? '-' : /protected/.test(constructorKeyword?.[0] ?? '') ? '#' : '+', primary);
                   i = close + 1;
             }
             // Supertipos: `: Base(args), Interfaz` (los que se construyen son clases; los demás, interfaces).
@@ -805,10 +817,16 @@ function kotlinBody(body: string, builder: TypeBuilder, isInterface: boolean, is
       for (const statement of statements(body)) {
             let rest = statement.text.replace(/\s+/g, ' ').trim();
             if (/^companion\s+object\b/.test(rest) && statement.block !== undefined) { kotlinBody(statement.block, builder, false, true); continue; }
-            if (!rest || /^(?:init|constructor|get|set)\b/.test(rest)) continue;
+            if (!rest || /^(?:init|get|set)\b/.test(rest)) continue;
             const modifiers = new Set<string>();
             for (let match; (match = /^(public|private|protected|internal|override|open|abstract|final|lateinit|const|suspend|inline|operator|infix|tailrec|external)\s+/.exec(rest));) { modifiers.add(match[1]); rest = rest.slice(match[0].length); }
             const visibility = modifiers.has('private') ? '-' : modifiers.has('protected') ? '#' : modifiers.has('internal') ? '~' : '+';
+            if (/^constructor\s*\(/.test(rest)) {
+                  const open = rest.indexOf('(');
+                  builder.construct(visibility, splitTop(rest.slice(open + 1, matching(rest, open, '(', ')')), ',').map(part => /^(?:vararg\s+)?([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*(=.*)?$/s.exec(part)).filter(Boolean).map(match => ({ name: match![1], type: match![2].trim() })));
+                  if (statement.block) builder.use(statement.block);
+                  continue;
+            }
             const fn = /^fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/.exec(rest);
             if (fn) {
                   const open = fn[0].length - 1;

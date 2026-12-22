@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import { languageOfFile } from './code-types';
+import { hasStoredClassFile, linkOf, mayHaveClassFile, nodeElementOf, nodeRole, onDidChangeNodes, separateElements, setTreeElements } from './class-nodes';
+import { isParticipantType } from './class-node-code';
 import { diagramRole, instancesOf, makeSource, onDidChangeInstances, pasteInstances, sourceOf } from './diagram-instances';
 import { type ContentEntry, ownedIn, ownsLink, editContents, entryOf, entryUri, isFolderItem, itemsAt, linkPath, moved, readContents, registerUseCaseContents, renamedFolder, withFolder, withLink, without } from './use-case-contents';
 import { GENERAL_KINDS, NODES_GROUP, SOURCE_NODE_KEYWORDS, generalFolderKind, useCaseOfLine, useCaseRelations, generalUseCaseId, generalUseCases, isGeneralUseCase, isNodesGroup, isUseCasesFolder, nodesGroup, promoteUseCase, useCasesOfItem, type UseCase } from './use-cases';
@@ -87,6 +89,37 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             return this.elements.get(uri.toString())?.[0]?.id ?? path.posix.basename(uri.path).replace(/\.uml\.tad$/i, '');
       }
 
+      /** El id del elemento de un diagrama que muestra el árbol (`#element:n`). */
+      elementId(uri: vscode.Uri): string | undefined {
+            const [kind, index] = uri.fragment.split(':');
+            return kind === 'element' ? this.elements.get(uri.with({ fragment: '' }).toString())?.[Number(index)]?.id : undefined;
+      }
+
+      /** Nodos con el archivo de su clase guardado (getTreeItem no puede esperar). */
+      private readonly classFileNodes = new Set<string>();
+
+      /** Menú y etiqueta de un nodo suelto de clase, componente… (ver class-nodes.ts). */
+      private markNode(item: vscode.TreeItem, uri: vscode.Uri, element?: DiagramElement): void {
+            const role = nodeRole(uri);
+            const isClass = !!element && !/^(?:component|actor|usecase)/i.test(element.keyword);
+            const stored = this.classFileNodes.has(uri.toString());
+            item.contextValue = ['diagram uml-node', role ? 'node-used' : '', isClass ? stored ? 'class-node class-linked has-class' : `class-node class-free${mayHaveClassFile(element.id) ? ' has-class' : ''}` : ''].filter(Boolean).join(' ');
+            if (!role) return;
+            item.description = `${item.description} · ${role === 'source' ? 'fuente de verdad' : 'instancia'}`;
+            item.tooltip = `${item.tooltip}\n${role === 'source' ? 'Fuente de verdad: lo que cambies aquí o en sus diagramas se copia en todos.' : 'La fuente de verdad es un elemento de secuencia o comunicación.'}`;
+      }
+
+      /** Menú y etiqueta de un elemento de un diagrama que es, o puede ser, un nodo del proyecto. */
+      private markElement(item: vscode.TreeItem, diagram: vscode.Uri, id: string): void {
+            const element = nodeElementOf(diagram, id);
+            if (!element) return;
+            const link = linkOf(diagram, id);
+            item.contextValue = ['element', link ? 'node-linked' : 'node-free', link && isParticipantType(element.type) ? 'can-swap' : '', element.family === 'class' && mayHaveClassFile(element.name) ? 'has-class' : ''].filter(Boolean).join(' ');
+            if (!link) return;
+            item.description = `${item.description} · ${link.source ? 'fuente de verdad' : 'instancia'}`;
+            item.tooltip = link.source ? `Fuente de verdad del nodo ${vscode.workspace.asRelativePath(realOf(link.node))}.` : `Instancia del nodo ${vscode.workspace.asRelativePath(realOf(link.node))}.`;
+      }
+
       /** Ícono del explorador web (media/tree): `project`, `diagram`, `element-<figura>`, `node-<figura>`, `part-<tipo>`. */
       /** Fuente de verdad (ícono verde) o instancia (ícono ámbar) de un diagrama copiado con Ctrl+C / Ctrl+V. */
       private markRole(item: vscode.TreeItem, uri: vscode.Uri): void {
@@ -116,6 +149,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             const tree = vscode.window.createTreeView(ProjectsView.id, { treeDataProvider: view, dragAndDropController: view, showCollapseAll: true, canSelectMany: true });
             void vscode.commands.executeCommand('setContext', NODES_KEY, view.showNodes());
             projects = { view, tree };
+            setTreeElements(uri => view.elementId(uri));
+            context.subscriptions.push(tree.onDidChangeVisibility(() => { otherPanel = false; }));
             context.subscriptions.push(
                   tree,
                   watcher,
@@ -131,6 +166,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   vscode.commands.registerCommand(ProjectsView.hideNodesCommand, () => view.setShowNodes(false)),
                   registerUseCaseContents(() => view.refresh()),
                   onDidChangeInstances(() => view.refreshSoon()),
+                  onDidChangeNodes(() => view.refreshSoon()),
                   // Ctrl+C / Ctrl+X / Ctrl+V, como en el explorador: copiar un diagrama pega una instancia suya (que queda
                   // como fuente de verdad); los demás archivos y carpetas se copian tal cual; cortar los mueve.
                   vscode.commands.registerCommand('techArchitect.projects.copy', (uri?: vscode.Uri, uris?: vscode.Uri[]) => clip(uri, uris, false)),
@@ -519,7 +555,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                         }
                         item.iconPath = this.icon(`node-${figure(element?.keyword ?? '')}`);
                         item.collapsibleState = element && !element.parts.length ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed;
-                        item.contextValue = 'diagram uml-node';
+                        this.markNode(item, uri, element);
                   } else {
                         const type = typeFromFileName(uri);
                         item.label = type ? name.slice(0, -(type.length + '..tad'.length)) : name.replace(/\.(tad|tadiagram)$/i, '');
@@ -559,6 +595,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             // Las partes de un nodo suelto y las de un elemento, como en la web; los nodos sueltos en verde azulado.
             item.iconPath = this.icon(part ? `part-${part.kind === 'method' ? 'method' : 'attribute'}` : `element-${figure(element?.keyword ?? '')}`);
             item.contextValue = part ? 'part' : 'element';
+            if (element && !part) this.markElement(item, diagram, element.id);
             item.command = { command: 'vscode.openWith', title: 'Abrir', arguments: [diagram, 'techArchitect.diagram', OPEN_KEEPING_FOCUS] };
             return item;
       }
@@ -648,6 +685,7 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
                   this.kinds.set(child.uri.toString(), child.folder ? vscode.FileType.Directory : vscode.FileType.File);
                   if (child.folder && !insideTad(child.uri)) await this.noteProject(child.uri);
                   if (!child.folder && insideTad(child.uri)) { this.elements.set(child.uri.toString(), diagramElements((await readCode(child.uri)).code)); await this.noteNested(child.uri); }
+                  if (!child.folder && isNodeFile(child.uri)) { if (await hasStoredClassFile(child.uri)) this.classFileNodes.add(child.uri.toString()); else this.classFileNodes.delete(child.uri.toString()); }
                   if (!child.folder && this.sourceNode(child.uri)) {
                         if ((await readContents(child.uri)).length) this.useCaseFolderMode.add(child.uri.toString()); else this.useCaseFolderMode.delete(child.uri.toString());
                         // Sin lugar en ningún diagrama (ni relaciones) y sin contenido: nada que desplegar.
@@ -796,6 +834,9 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
       private async moveInto(target: vscode.Uri, sources: readonly vscode.Uri[]): Promise<void> {
             if (target.fragment || isNodesGroup(target)) return;
             const folder = await isFolder(target) ? target : vscode.Uri.joinPath(target, '..');
+            // Un elemento de un diagrama (clase, componente, participante…): se separa como nodo del proyecto en esa carpeta.
+            const elements = sources.flatMap(source => { const id = this.elementId(source); return id && nodeElementOf(source.with({ fragment: '' }), id) ? [{ diagram: source.with({ fragment: '' }), id }] : []; });
+            if (elements.length) { await separateElements(elements, { reveal: uri => revealInProjects(uri, { focus: false }) }, folder); this.refresh(); }
             const edit = new vscode.WorkspaceEdit();
             const moved: vscode.Uri[] = [];
             const clash: string[] = [];
@@ -836,8 +877,8 @@ export class ProjectsView implements vscode.TreeDataProvider<vscode.Uri>, vscode
             // Lo arrastrado tal cual, para soltarlo en el propio árbol (VS Code no lo añade solo): casos de uso a
             // "Casos de uso", diagramas a un caso, y carpetas y vínculos de un caso para reordenarlos.
             data.set(this.dropMimeTypes[0], new vscode.DataTransferItem([...items]));
-            // Los elementos de un diagrama no se arrastran, salvo casos de uso y sistemas (a un Gantt: secciones).
-            const uris = items.filter(uri => !uri.fragment || /\.use-case\.tad$/i.test(uri.path));
+            // De los elementos de un diagrama: casos de uso y sistemas (a un Gantt: secciones), y los que pueden ser nodos del proyecto.
+            const uris = items.filter(uri => !uri.fragment || /\.use-case\.tad$/i.test(uri.path) || !!nodeElementOf(uri.with({ fragment: '' }), this.elementId(uri) ?? ''));
             // Nada que llevar a un diagrama: que no se use lo arrastrado antes.
             if (!uris.length) { lastDrag = undefined; return; }
             lastDrag = { uris: new Set(uris.map(uri => uri.toString())), time: Date.now() };
@@ -981,6 +1022,31 @@ async function freeName(folder: vscode.Uri, file: string): Promise<vscode.Uri> {
  * Muestra la carpeta o archivo en "Proyectos" si esa vista está abierta en la barra lateral y lo tiene
  * (el filtro puede ocultarlo). Devuelve si se mostró; si no, se usa el explorador de VS Code.
  */
+/** El panel "Vistas", del mismo contenedor que Proyectos: si se ve, TechArchitect está abierto aunque Proyectos esté plegada. */
+let viewsPanel: vscode.WebviewView | undefined;
+/** El último panel abierto no es TechArchitect (se comprobó y desde entonces no se ha vuelto a ver). */
+let otherPanel = false;
+export function trackViewsPanel(view: vscode.WebviewView): void {
+      viewsPanel = view;
+      otherPanel = false;
+      view.onDidChangeVisibility(() => { otherPanel = false; });
+      view.onDidDispose(() => { if (viewsPanel === view) viewsPanel = undefined; });
+}
+
+/**
+ * Si TechArchitect es el panel de la barra lateral o, con la barra cerrada, el último que estuvo abierto. VS Code no
+ * dice cuál fue: se le pide enfocar la barra lateral, que se abre con él, y se mira si es el nuestro.
+ */
+export async function techArchitectWasLast(): Promise<boolean> {
+      const shown = () => !!projects?.tree.visible || !!viewsPanel?.visible;
+      if (shown()) return true;
+      if (otherPanel) return false;
+      await vscode.commands.executeCommand('workbench.action.focusSideBar').then(undefined, () => undefined);
+      for (let wait = 0; wait < 8 && !shown(); wait++) await new Promise(resolve => setTimeout(resolve, 50));
+      otherPanel = !shown();
+      return !otherPanel;
+}
+
 export async function revealInProjects(uri: vscode.Uri, options: { focus?: boolean; show?: boolean } = {}): Promise<boolean> {
       // Con `show`, la vista Proyectos se abre si no se veía.
       if (options.show && projects && !projects.tree.visible) await vscode.commands.executeCommand(`${ProjectsView.id}.focus`).then(undefined, () => undefined);

@@ -1928,6 +1928,8 @@ export function sequenceCode(index: FlowIndex, start: { type: string; method: st
                   if (step.create) {
                         touch(step.target);
                         out.push(`${indent}${caller} -> ${step.target}: new ${step.target}(${clean(step.args, 40)})`);
+                        // El constructor devuelve el objeto que crea: su variable, o su clase si no se guarda en una.
+                        if (step.target !== caller) out.push(`${indent}${step.target} --> ${caller}: ${clean(step.result ?? step.target, 40)}`);
                         continue;
                   }
                   const handler = handlerOf(index, step.target, step.method, options);

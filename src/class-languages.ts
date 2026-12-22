@@ -132,7 +132,12 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
       const name = element.id;
       const members = element.parts.map(part => member(part.text, kind)).filter((item): item is Member => !!item);
       const fields = members.filter(item => !item.method && !item.literal);
-      const methods = members.filter(item => item.method);
+      // Un método con el nombre de la clase es su constructor: asigna los parámetros que se llaman como un atributo.
+      const constructors = kind === 'interface' || kind === 'record' ? [] : members.filter(item => item.method && item.name === name);
+      // Los lenguajes con un solo constructor escriben el más completo.
+      const single = [...constructors].sort((a, b) => b.params.length - a.params.length).slice(0, 1);
+      const methods = members.filter(item => item.method && item.name !== name);
+      const assigned = (m: Member) => m.params.flatMap(p => fields.filter(f => f.name === p.name && !f.isStatic));
       const literals = members.filter(item => item.literal);
       const lines: string[] = [];
       const t = (type: string) => typeIn(language, type);
@@ -143,11 +148,12 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   if (kind === 'record') {
                         lines.push(`public record ${name}(${fields.map(f => `${t(f.type)} ${f.name}`).join(', ')}) {`);
                   } else if (kind === 'enum') {
-                        lines.push(`public enum ${name} {`, `    ${literals.map(l => l.name).join(', ')}${methods.length ? ';' : ''}`);
+                        lines.push(`public enum ${name} {`, `    ${literals.map(l => l.name).join(', ')}${methods.length || constructors.length ? ';' : ''}`);
                   } else {
                         lines.push(`public ${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name} {`);
                         for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${f.isStatic ? 'static ' : ''}${t(f.type)} ${f.name};`);
                   }
+                  for (const m of constructors) lines.push(`    ${kind === 'enum' ? '' : javaLike(m.visibility)}${name}(${m.params.map(p => `${t(p.type || 'Object')} ${p.name}`).join(', ')}) {`, ...assigned(m).map(f => `        this.${f.name} = ${f.name};`), '    }');
                   for (const m of methods) {
                         const signature = `${t(m.type)} ${m.name}(${m.params.map(p => `${t(p.type || 'Object')} ${p.name}`).join(', ')})`;
                         if (kind === 'interface' && m.visibility === '-') lines.push(`    private ${m.isStatic ? 'static ' : ''}${signature} {`, `        throw new UnsupportedOperationException("${todo}");`, '    }');
@@ -173,6 +179,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                                     lines.push(kind === 'interface' && !statics ? `${pad}${signature}` : m.isAbstract && kind === 'abstract class' ? `${pad}abstract ${signature}` : `${pad}${signature} = TODO("${todo}")`);
                               }
                         };
+                        for (const m of constructors) lines.push(`    ${m.visibility === '-' ? 'private ' : m.visibility === '#' ? 'protected ' : ''}constructor(${m.params.map(p => `${p.name}: ${t(p.type || 'Any')}`).join(', ')}) {`, ...assigned(m).map(f => `        this.${f.name} = ${f.name}`), '    }');
                         body(false, '    ');
                         if ([...fields, ...methods].some(item => item.isStatic)) { lines.push('    companion object {'); body(true, '        '); lines.push('    }'); }
                         lines.push('}');
@@ -186,6 +193,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else {
                         lines.push(`public ${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name}`, '{');
                         for (const f of fields) lines.push(`    ${kind === 'interface' ? '' : javaLike(f.visibility)}${f.isStatic ? 'static ' : ''}${t(f.type)} ${cap(f.name)} { get; set; }`);
+                        for (const m of constructors) lines.push(`    ${javaLike(m.visibility)}${name}(${m.params.map(p => `${t(p.type || 'object')} ${p.name}`).join(', ')})`, '    {', ...assigned(m).map(f => `        ${cap(f.name)} = ${f.name};`), '    }');
                         for (const m of methods) {
                               const signature = `${t(m.type)} ${cap(m.name)}(${m.params.map(p => `${t(p.type || 'object')} ${p.name}`).join(', ')})`;
                               lines.push(kind === 'interface' && !m.isStatic ? `    ${signature};`
@@ -204,6 +212,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                         lines.push(`export ${kind === 'abstract class' ? 'abstract class' : 'class'} ${name} {`);
                         const vis = (v: Member['visibility']) => v === '-' ? 'private ' : v === '#' ? 'protected ' : '';
                         for (const f of fields) lines.push(f.isStatic ? `    ${vis(f.visibility)}static ${f.name}: ${t(f.type)};` : `    ${vis(f.visibility)}${f.name}!: ${t(f.type)};`);
+                        for (const m of single) lines.push(`    ${vis(m.visibility)}constructor(${m.params.map(p => `${p.name}: ${t(p.type || 'unknown')}`).join(', ')}) {`, ...assigned(m).map(f => `        this.${f.name} = ${f.name};`), '    }');
                         for (const m of methods) {
                               const signature = `${m.name}(${m.params.map(p => `${p.name}: ${t(p.type || 'unknown')}`).join(', ')}): ${t(m.type)}`;
                               if (m.isAbstract && kind === 'abstract class') lines.push(`    ${vis(m.visibility)}abstract ${signature};`);
@@ -220,7 +229,9 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                         lines.push(`export class ${name} {`);
                         for (const f of fields.filter(item => item.isStatic)) lines.push(`    /** @type {${t(f.type)}} */`, `    static ${f.visibility === '-' ? '#' : ''}${f.name};`);
                         const own = fields.filter(item => !item.isStatic);
-                        if (own.length) lines.push(`    constructor(${own.map(f => f.name).join(', ')}) {`, ...own.map(f => `        /** @type {${t(f.type)}} */\n        this.${f.name} = ${f.name};`), ...(kind === 'record' ? ['        Object.freeze(this);'] : []), '    }');
+                        const written = single[0];
+                        if (written) lines.push(`    constructor(${written.params.map(p => p.name).join(', ')}) {`, ...own.map(f => `        /** @type {${t(f.type)}} */\n        this.${f.name} = ${assigned(written).includes(f) ? f.name : 'undefined'};`), '    }');
+                        else if (own.length) lines.push(`    constructor(${own.map(f => f.name).join(', ')}) {`, ...own.map(f => `        /** @type {${t(f.type)}} */\n        this.${f.name} = ${f.name};`), ...(kind === 'record' ? ['        Object.freeze(this);'] : []), '    }');
                         for (const m of methods) lines.push(`    ${m.isStatic ? 'static ' : ''}${m.visibility === '-' ? '#' : ''}${m.name}(${m.params.map(p => p.name).join(', ')}) {`, `        throw new Error('${todo}');`, '    }');
                         lines.push('}');
                   }
@@ -238,9 +249,10 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                         if (fields.some(f => f.isStatic)) imports.add('from typing import ClassVar');
                         body.push(`class ${name}${abstract ? '(ABC)' : ''}:`);
                         for (const f of fields) body.push(`    ${f.visibility === '-' ? '_' : ''}${f.name}: ${f.isStatic ? `ClassVar[${t(f.type)}]` : t(f.type)}`);
+                        for (const m of single) body.push(`    def __init__(${args(m)}) -> None:`, ...(assigned(m).length ? assigned(m).map(f => `        self.${f.visibility === '-' ? '_' : ''}${f.name} = ${f.name}`) : ['        pass']));
                         // En una clase abstracta solo los `{abstract}`; en una interfaz, todos los que no son estáticos.
                         for (const m of methods) body.push(...(m.isStatic ? ['    @staticmethod'] : kind === 'interface' || m.isAbstract && abstract ? ['    @abstractmethod'] : []), `    def ${m.name}(${args(m)}) -> ${t(m.type)}:`, `        raise NotImplementedError("${todo}")`);
-                        if (!fields.length && !methods.length) body.push('    pass');
+                        if (!fields.length && !methods.length && !constructors.length) body.push('    pass');
                   }
                   if ([...fields, ...methods].some(item => /\b(date|datetime)\b/.test(t(item.type)))) imports.add('from datetime import date, datetime');
                   if (body.join('\n').includes('Any')) imports.add('from typing import Any');
@@ -256,6 +268,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else {
                         lines.push(`${kind === 'abstract class' ? 'abstract class' : kind === 'interface' ? 'interface' : 'class'} ${name}`, '{');
                         if (kind !== 'interface') for (const f of fields) lines.push(`    ${vis(f.visibility)} ${f.isStatic ? 'static ' : ''}${t(f.type)} $${f.name};`);
+                        for (const m of single) lines.push(`    ${vis(m.visibility)} function __construct(${m.params.map(p => `${p.type ? `${t(p.type)} ` : ''}$${p.name}`).join(', ')})`, '    {', ...assigned(m).map(f => `        $this->${f.name} = $${f.name};`), '    }');
                         for (const m of methods) {
                               const signature = `${vis(m.visibility)} ${m.isStatic ? 'static ' : ''}function ${m.name}(${m.params.map(p => `${p.type ? `${t(p.type)} ` : ''}$${p.name}`).join(', ')}): ${t(m.type)}`;
                               const bodyless = kind === 'interface' || m.isAbstract && kind === 'abstract class';
@@ -273,7 +286,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'interface' || kind === 'abstract class') lines.push(`pub trait ${name} {`, ...methods.map(m => `    ${fn(m)};`), '}');
                   else {
                         lines.push(`#[derive(Debug, Clone${kind === 'record' ? ', PartialEq' : ''})]`, `pub struct ${name} {`, ...fields.map(f => `    ${pubOf(f.visibility)}${snake(f.name)}: ${t(f.type)},`), '}');
-                        if (methods.length) lines.push('', `impl ${name} {`, ...methods.flatMap(m => [`    ${pubOf(m.visibility)}${fn(m)} {`, `        todo!("${todo}")`, '    }']), '}');
+                        if (methods.length || constructors.length) lines.push('', `impl ${name} {`, ...single.flatMap(m => [`    ${pubOf(m.visibility)}fn new(${m.params.map(p => `${snake(p.name)}: ${t(p.type || 'String')}`).join(', ')}) -> Self {`, `        todo!("${todo}")`, '    }']), ...methods.flatMap(m => [`    ${pubOf(m.visibility)}${fn(m)} {`, `        todo!("${todo}")`, '    }']), '}');
                   }
                   break;
             }
@@ -286,6 +299,7 @@ export function classSource(language: string, element: DiagramElement, pkg?: str
                   else if (kind === 'interface' || kind === 'abstract class') lines.push(`type ${name} interface {`, ...methods.map(m => `    ${sig(m)}`), '}');
                   else {
                         lines.push(`type ${name} struct {`, ...fields.map(f => `    ${exported(f.name, f.visibility)} ${t(f.type)}`), '}');
+                        for (const m of single) lines.push('', `func New${cap(name)}(${m.params.map(p => `${p.name} ${t(p.type || 'any')}`).join(', ')}) *${name} {`, `    return &${name}{${assigned(m).map(f => `${exported(f.name, f.visibility)}: ${f.name}`).join(', ')}}`, '}');
                         // Estático: una función del paquete, sin receptor.
                         for (const m of methods) lines.push('', `func ${m.isStatic ? '' : `(r *${name}) `}${sig(m)} {`, `    panic("${todo}")`, '}');
                   }

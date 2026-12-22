@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { CLASS_LANGUAGES } from './class-languages';
 import { log, parseObject, replaceDocument } from './diagram-editor';
+import { renameClassNodes } from './class-nodes';
 import { classNames } from './member-sync';
 import { diagramElements } from './tad-project';
 
@@ -168,6 +169,14 @@ export async function askRemoveFromDiagrams(names: readonly string[], near: vsco
       void vscode.window.showInformationMessage(`${label}: quitada de ${changed} ${changed === 1 ? 'diagrama' : 'diagramas'}.`);
 }
 
+/** Los vínculos de la clase (su archivo y su nodo) con su nuevo nombre. */
+function renamedKeys(json: Record<string, unknown>, from: string, to: string): Record<string, unknown> {
+      return Object.fromEntries(['classFiles', 'nodeFiles'].flatMap(section => {
+            const value = json[section];
+            return value && typeof value === 'object' && from in value ? [[section, Object.fromEntries(Object.entries(value).map(([name, entry]) => [name === from ? to : name, entry]))]] : [];
+      }));
+}
+
 /** Renombra la clase `from` a `to` en todos los diagramas que la usan (sin preguntar: el archivo manda). */
 export async function renameInDiagrams(from: string, to: string, near: vscode.Uri): Promise<number> {
       let changed = 0;
@@ -175,7 +184,7 @@ export async function renameInDiagrams(from: string, to: string, near: vscode.Ur
             const done = await rewrite(uri, json => {
                   const code = typeof json['code'] === 'string' ? json['code'] : '';
                   const next = renameClassInCode(code, from, to);
-                  return next === code ? undefined : { ...json, code: next, ...(json['styles'] !== undefined ? { styles: editStyles(json['styles'], { from, to }) } : {}) };
+                  return next === code ? undefined : { ...json, code: next, ...renamedKeys(json, from, to), ...(json['styles'] !== undefined ? { styles: editStyles(json['styles'], { from, to }) } : {}) };
             }).catch(error => { log.warn(`Renombrar ${from} en ${uri.path}: ${error}`); return false; });
             if (done) changed++;
       }
@@ -190,6 +199,7 @@ export function registerClassFileSync(): vscode.Disposable {
                         const from = classOfFile(oldUri), to = classOfFile(newUri);
                         if (!from || !to || from === to) continue;
                         const changed = await renameInDiagrams(from, to, newUri).catch(() => 0);
+                        await renameClassNodes(from, to, newUri).catch(error => log.warn(`Renombrar el nodo ${from}: ${error}`));
                         if (changed) {
                               log.info(`Clase ${from} → ${to} en ${changed} diagramas`);
                               void vscode.window.showInformationMessage(`${from} → ${to}: actualizada en ${changed} ${changed === 1 ? 'diagrama' : 'diagramas'}.`);

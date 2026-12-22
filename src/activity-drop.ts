@@ -90,7 +90,7 @@ export async function droppedClass(uri: vscode.Uri): Promise<{ name: string; met
             if (!picked) return undefined;
             type = picked.candidate;
       }
-      return { name: type?.name ?? pascal, methods: type?.methods.map(method => method.text) ?? [] };
+      return { name: type?.name ?? pascal, methods: type?.methods.filter(method => !method.isConstructor).map(method => method.text) ?? [] };
 }
 
 /** Pregunta cómo entra la clase soltada: su carril, o el carril de uno de sus métodos (`Clase.metodo`). */

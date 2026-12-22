@@ -4,7 +4,8 @@
  * diagrama (`+nombre: Tipo`, `-calcular(total: double): int`).
  *
  * No es un compilador: se quitan comentarios, textos y anotaciones, y se recorre el cuerpo del tipo
- * a profundidad 1. Los constructores, bloques de inicialización y tipos anidados no entran.
+ * a profundidad 1. Los constructores escritos entran con el nombre del tipo y sin retorno (`+Cliente(nombre: String)`);
+ * el que Java pone por defecto no está en el archivo, así que no. Los bloques de inicialización y tipos anidados tampoco.
  */
 export interface JavaType {
       kind: 'class' | 'abstract' | 'interface' | 'enum' | 'record';
@@ -31,7 +32,7 @@ export interface JavaType {
 const MODIFIERS = new Set(['public', 'private', 'protected', 'static', 'final', 'abstract', 'synchronized', 'native', 'transient', 'volatile', 'default', 'strictfp', 'sealed', 'non-sealed']);
 
 /** Un método leído, con lo que el selector de métodos de un mensaje filtra (estático, abstracto). */
-export interface JavaMethodInfo { text: string; name: string; isStatic: boolean; isAbstract: boolean }
+export interface JavaMethodInfo { text: string; name: string; isStatic: boolean; isAbstract: boolean; isConstructor?: boolean }
 
 /** Los métodos de un tipo Java con sus modificadores (para filtrar en el selector de método de un mensaje). */
 export function readJavaMethods(source: string): { type: JavaType; methods: JavaMethodInfo[] } | undefined {
@@ -101,7 +102,7 @@ export function readJavaType(source: string, onMethod?: (method: JavaMethodInfo)
             segments = topLevelSegments(body.slice(Math.min(body.length, end + 1)));
       }
       for (const segment of segments) {
-            const member = memberLines(segment, name, keyword === 'interface', onMethod);
+            const member = memberLines(segment, name, keyword === 'interface', onMethod, keyword === 'enum');
             if (member) members.push(...member);
             references(segment, fields, uses, multiplicity);
       }
@@ -202,7 +203,7 @@ function fieldMultiplicity(type: string, assigned: boolean, multiplicity: Map<st
       else if (outer === 'Optional' || outer === 'Mono') for (const name of typeNames(args[0] ?? '')) set(name, '0..1');
 }
 
-function memberLines(segment: Segment, typeName: string, inInterface: boolean, onMethod?: (method: JavaMethodInfo) => void): string[] | undefined {
+function memberLines(segment: Segment, typeName: string, inInterface: boolean, onMethod?: (method: JavaMethodInfo) => void, inEnum = false): string[] | undefined {
       const text = segment.text.replace(/\s+/g, ' ').trim();
       if (!text) return undefined;
       // Tipos anidados y bloques de inicialización (`static { … }`) no entran.
@@ -212,10 +213,15 @@ function memberLines(segment: Segment, typeName: string, inInterface: boolean, o
       if (paren >= 0 && (equals < 0 || paren < equals)) {
             const { modifiers, rest } = takeModifiers(text.slice(0, paren));
             const parts = splitType(rest);
-            // Sin tipo de retorno: constructor.
-            if (!parts?.type || parts.name === typeName) return undefined;
             const close = matching(text, paren, '(', ')');
             const args = params(text.slice(paren + 1, close)).map(param => `${param.name}: ${param.type}`).join(', ');
+            // Sin tipo de retorno y con el nombre del tipo: constructor (el de un enum es siempre privado).
+            if (parts && !parts.type && parts.name === typeName && segment.block && !modifiers.includes('static')) {
+                  const line = `${inEnum ? '-' : visibility(modifiers, inInterface)}${typeName}(${args})`;
+                  onMethod?.({ text: line, name: typeName, isStatic: false, isAbstract: false, isConstructor: true });
+                  return [line];
+            }
+            if (!parts?.type || parts.name === typeName) return undefined;
             const isStatic = modifiers.includes('static');
             // Sin cuerpo: abstracto (en una interfaz, salvo `default`, `static` y `private`, que tienen cuerpo).
             const isAbstract = modifiers.includes('abstract') || inInterface && !segment.block && !isStatic && !modifiers.includes('default');

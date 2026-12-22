@@ -5,7 +5,7 @@ import type { DiagramElement } from './tad-project';
 import { readJavaType } from './java-members';
 import { codeScope, findCodeTypes } from './code-files';
 import { languageOfFile } from './code-types';
-import { storedClassFile } from './class-paths';
+import { classFileUnlinked, storedClassFile } from './class-paths';
 
 /**
  * "Sincronización" del menú de un elemento UML con atributos y métodos (clase, interfaz, boundary, control,
@@ -107,6 +107,7 @@ export async function findClassFile(names: string[], near: vscode.Uri, languages
       const stored = await storedClassFile(near, names).catch(() => undefined);
       const storedLanguage = stored && CLASS_LANGUAGES.find(language => language.id === languageOfFile(stored.path));
       if (stored && storedLanguage) return { uri: stored, language: storedLanguage };
+      if (await classFileUnlinked(near, names).catch(() => false)) return undefined;
       const files = [...new Set(accepted.flatMap(language => names.map(name => language.file(name))))];
       if (!files.length) return undefined;
       // Del índice de archivos de código (por nombre de archivo): al instante, sin recorrer el proyecto cada vez.
@@ -152,6 +153,8 @@ interface JavaMember {
 interface JavaFile {
       name: string;
       keyword: 'class' | 'interface' | 'enum' | 'record';
+      /** Si escribe algún constructor. */
+      constructed: boolean;
       /** Posiciones de la `{` y la `}` del cuerpo del tipo. */
       open: number;
       close: number;
@@ -190,10 +193,10 @@ export async function planSync(action: SyncAction, element: DiagramElement, file
             if (!creating && java.keyword === 'interface') return { items: [], kept: [], note: `${java.name} es una interfaz: no tiene atributos.` };
             if (!creating && java.keyword === 'record') return { items: [], kept: [], note: `${java.name} es un record: sus atributos van en su cabecera.` };
             const existing = new Set((creating ? methods : fields).map(item => item.name));
-            const missing = [...(creating ? wantedMethods : wantedFields).values()].filter(item => !existing.has(item.name));
+            const missing = [...(creating ? wantedMethods : wantedFields).values()].filter(item => !existing.has(item.name) && !(item.name === java.name && (java.constructed || java.keyword === 'interface' || java.keyword === 'record')));
             const lastField = fields.at(-1);
             const items: SyncPlan['items'] = missing.map(item => {
-                  const text = creating ? methodText(item, java.keyword === 'interface', indent, eol) : `${indent}${javaLike(item.visibility)}${item.isStatic ? 'static ' : ''}${typeIn('java', item.type || 'Object')} ${item.name};`;
+                  const text = creating ? item.name === java.name ? constructorText(item, java.keyword === 'enum', new Set(fields.map(field => field.name)), indent, eol) : methodText(item, java.keyword === 'interface', indent, eol) : `${indent}${javaLike(item.visibility)}${item.isStatic ? 'static ' : ''}${typeIn('java', item.type || 'Object')} ${item.name};`;
                   return {
                         label: creating ? `${item.name}(${item.params.map(param => param.name).join(', ')})` : item.name,
                         detail: text.trim().split(/\r?\n/)[0],
@@ -249,6 +252,7 @@ function readJava(source: string): JavaFile | undefined {
       const close = matching(masked, open, '{', '}');
       const name = header[2];
       const members: JavaMember[] = [];
+      let constructed = false;
       let start = open + 1;
       if (keyword === 'enum') {
             // Las constantes van hasta el primer ';' de nivel superior (sin él, todo el cuerpo son constantes).
@@ -270,10 +274,12 @@ function readJava(source: string): JavaFile | undefined {
             const end = char === '{' ? matching(masked, i, '{', '}') : i;
             const item = memberOf(source, masked, head, start, i, end, name);
             if (item) members.push(item);
+            // Lo que va justo antes del primer paréntesis es el nombre del tipo, sin `=` (`Cliente(…) {`).
+            else if (char === '{' && new RegExp(`(?:^|[^\\w$.@])${name.replace(/\$/g, '\\$')}\\s*\\($`).test(/^[^(=]*\(/.exec(head.replace(/@\s*[\w$.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?/g, ' '))?.[0] ?? '')) constructed = true;
             i = end;
             start = end + 1;
       }
-      return { name, keyword, open, close, members, masked, header: masked.slice(0, header.index) };
+      return { name, keyword, constructed, open, close, members, masked, header: masked.slice(0, header.index) };
 }
 
 function memberOf(source: string, masked: string, head: string, start: number, at: number, end: number, typeName: string): JavaMember | undefined {
@@ -368,6 +374,12 @@ function memberRange(doc: vscode.TextDocument, item: JavaMember): vscode.Range {
       while (first > 0 && /^\s*(?:\/\*\*?|\*|\/\/)/.test(doc.lineAt(first - 1).text)) first--;
       if (first > 0 && !doc.lineAt(first - 1).text.trim() && last + 1 < doc.lineCount && !doc.lineAt(last + 1).text.trim()) first--;
       return new vscode.Range(first, 0, Math.min(last + 1, doc.lineCount), 0);
+}
+
+/** Un constructor: asigna los parámetros que se llaman como un atributo. */
+function constructorText(item: Member, inEnum: boolean, fields: ReadonlySet<string>, indent: string, eol: string): string {
+      const params = item.params.map(param => `${typeIn('java', param.type || 'Object')} ${param.name}`).join(', ');
+      return [`${indent}${inEnum ? '' : javaLike(item.visibility)}${item.name}(${params}) {`, ...item.params.filter(param => fields.has(param.name)).map(param => `${indent}${indent}this.${param.name} = ${param.name};`), `${indent}}`].join(eol);
 }
 
 function methodText(item: Member, inInterface: boolean, indent: string, eol: string): string {

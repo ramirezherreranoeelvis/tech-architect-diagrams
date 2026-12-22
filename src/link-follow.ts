@@ -73,7 +73,7 @@ async function follow(oldDiagram: vscode.Uri, diagram: vscode.Uri, moves: readon
       if (typeof json['source'] === 'string' && json['source'].trim()) next['source'] = relink(json['source'].trim(), sourcePath);
       else if (Array.isArray(json['source'])) next['source'] = json['source'].map(entry => typeof entry === 'string' && entry.trim() ? relink(entry.trim(), sourcePath) : entry);
       const classFiles = classFilesEntries(json);
-      if (Object.keys(classFiles).length) next[CLASS_FILES_KEY] = Object.fromEntries(Object.entries(classFiles).map(([name, entry]) => [name, relink(entry, sourcePath)]));
+      if (Object.keys(classFiles).length) next[CLASS_FILES_KEY] = { ...(json[CLASS_FILES_KEY] as object), ...Object.fromEntries(Object.entries(classFiles).map(([name, entry]) => [name, relink(entry, sourcePath)])) };
       // Un diagrama de carpetas del proyecto sin `"root"` está vinculado a su carpeta por dónde está (`.tad/src` → `src`):
       // si ahora está en otro sitio, esa carpeta pasa a guardarse en `"root"`, para que siga vinculado a ella.
       const typed = (typeFromFileName(diagram) ?? json['type']) === 'folder';

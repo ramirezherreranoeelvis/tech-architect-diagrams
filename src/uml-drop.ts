@@ -94,7 +94,9 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
                   const uniqueLower = unique(id, ids);
                   const java = reads ? entry.code : undefined;
                   // Secuencia y comunicación: el tipo que la clase ya tiene en el proyecto (actor, boundary…), si se usó en otro diagrama.
-                  const known = (type === 'sequence' || type === 'communication') && near ? await projectTypeOf(name, near).catch(() => undefined) : undefined;
+                  // (el de un nodo suelto `boundary`, `control`… es el suyo).
+                  const own = element && node?.type !== 'class' && /^(?:boundary|control|entity|actor)/i.test(element.keyword) ? element.keyword : undefined;
+                  const known = type === 'sequence' || type === 'communication' ? own ?? (near ? await projectTypeOf(name, near).catch(() => undefined) : undefined) : undefined;
                   const typed = known && known !== 'class' ? `${known} ${uniqueLower} as ${quote(name, '"')}` : undefined;
                   // Lo que el lenguaje llama de otra forma (`struct`, `trait`, `type`…): su figura con ese estereotipo.
                   const stereotype = type === 'class' && entry.code?.stereotype ? [`  stereotype: '${entry.code.stereotype}'`] : [];

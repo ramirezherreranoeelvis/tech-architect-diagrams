@@ -6,9 +6,10 @@ import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { NEW_DIAGRAMS, typeFromFileName } from './diagram-types';
-import { findPath, openFound, resolveRoot, rootEntry, rootPath } from './folder-link';
+import { findPath, openFound, resolveRoot, rootEntry, rootPath, missingEntries } from './folder-link';
 import { StylesDocuments } from './styles-document';
-import { classFilesEntries, classFilesFor } from './class-paths';
+import { CLASS_FILES_KEY, classFilesFor } from './class-paths';
+import { connectShared, elementIds, nodesForDrop } from './class-nodes';
 import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath, addMissing, folderHiddenOf, isHidden, parentOf, trackHidden, type FolderHidden } from './folder-drop';
 import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
@@ -20,7 +21,7 @@ import { extensionsOf, languageOfFile, linkTypes, type CodeType } from './code-t
 import { findCodeTypes } from './code-files';
 import { syncDiagramWithCode } from './method-links';
 import { sequenceFromClass } from './sequence-from-method';
-import { consumeProjectsDrag, draggedFromProjects, recentProjectsDrag, revealInProjects } from './projects-view';
+import { consumeProjectsDrag, draggedFromProjects, recentProjectsDrag, revealInProjects, trackViewsPanel } from './projects-view';
 import { definesTables, readLinkedSource, readText, sourceEntries, sourcePath, writeLinkedFile, type LinkedSource } from './sql-source';
 
 /** Registro "TechArchitect" (Salida / Output): diagnóstico de arrastres y vínculos. */
@@ -34,6 +35,7 @@ interface MethodChoice { text: string; tags: MethodTag[] }
 type ToWebview =
       | { kind: 'classMethods'; requestId: number; methods: MethodChoice[] }
       | { kind: 'folderDiagrams'; base: string; items: { folder: string[]; name: string; type: string; uri: string }[] }
+      | { kind: 'missingEntries'; ids: string[] }
       | { kind: 'focusNode'; nodeId: string }
       /** "Agregar carpeta padre": el nombre y la ruta de la carpeta real en la que el lienzo mete el nodo. */
       | { kind: 'wrapFolder'; nodeId: string; label: string; path: string }
@@ -65,7 +67,7 @@ type FromWebview =
 const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
 /** Diagrama de carpetas: se vincula a la carpeta del proyecto (`"root"`, ver folder-link.ts). */
 const FOLDER_TYPE = 'folder';
-const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'folderLinks', 'folderHidden', 'classFiles', 'code', 'styles'];
+const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'folderLinks', 'folderHidden', 'classFiles', 'nodeFiles', 'code', 'styles'];
 
 /** Claves del diagrama de carpetas que acompañan a su código (ver folder-drop.ts). */
 interface FolderKeys { folderLinks?: Record<string, unknown>; folderHidden?: FolderHidden }
@@ -223,6 +225,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const mode = (PANEL_VIEWS as Record<string, string>)[view.viewType];
             view.webview.html = this.html(view.webview, media, root, mode);
             this.sideViews.add(view);
+            if (mode === 'views') trackViewsPanel(view);
             view.webview.onDidReceiveMessage(async (message: FromWebview) => {
                   if (message.kind === 'ready') {
                         this.current ??= this.active();
@@ -306,6 +309,14 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             };
 
             let folderDiagramsAt = 0;
+            /** Lo que el lienzo pidió buscar en el disco ("Resaltar lo que no está en el proyecto"): se repite al cambiar el disco. */
+            let checked: readonly { id: string; names: string[] }[] = [];
+            const checkEntries = async () => {
+                  if (!checked.length) return;
+                  const asked = checked;
+                  const ids = await missingEntriesOf(document, asked);
+                  if (asked === checked) void panel.webview.postMessage({ kind: 'missingEntries', ids } satisfies ToWebview);
+            };
             const session: Session = {
                   document, panel,
                   send: async (force = false) => {
@@ -399,6 +410,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                               else if (message.id === 'openDiagram') { const uri = (message.data as { uri?: unknown } | undefined)?.uri; if (typeof uri === 'string') await openDiagramAt(vscode.Uri.parse(uri)); }
                               else if (message.id === 'classMethods') await this.classMethodsOf(session, message.data);
                               else if (message.id === 'createMethod') await this.createMessageMethod(session, message.data);
+                              else if (message.id === 'missingEntries') { checked = entriesOf(message.data); await checkEntries(); }
                               else if (message.id === 'folderDiagrams') void session.panel.webview.postMessage({ kind: 'folderDiagrams', ...await folderDiagramsOf(session.document) } satisfies ToWebview);
                               else if (message.id === 'syncMembers') await this.syncMembers(session, message.data);
                               else if (message.id === 'openClass') await this.openClass(session, message.data);
@@ -450,7 +462,10 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   const base = folderRoot(document.uri, json) ?? realOf(vscode.Uri.joinPath(document.uri, '..'));
                   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '**/*'), false, true, false);
                   let timer: ReturnType<typeof setTimeout> | undefined;
+                  let checkTimer: ReturnType<typeof setTimeout> | undefined;
                   const changed = (uri: vscode.Uri) => {
+                        clearTimeout(checkTimer);
+                        checkTimer = setTimeout(() => void checkEntries(), 500);
                         if (/\/(?:\.tad|\.git|node_modules|target|build|dist|out)(?:\/|$)/.test(uri.path) || isDiagramEntry(path.posix.basename(uri.path))) return;
                         clearTimeout(timer);
                         timer = setTimeout(() => void (async () => {
@@ -474,7 +489,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   };
                   const folderWatch = vscode.Disposable.from(watcher, watcher.onDidCreate(changed), watcher.onDidDelete(changed),
                         diagramWatcher, diagramWatcher.onDidCreate(diagramsChanged), diagramWatcher.onDidDelete(diagramsChanged));
-                  panel.onDidDispose(() => { clearTimeout(timer); clearTimeout(diagramsTimer); folderWatch.dispose(); });
+                  panel.onDidDispose(() => { clearTimeout(timer); clearTimeout(checkTimer); clearTimeout(diagramsTimer); folderWatch.dispose(); });
             }
             if (panel.active) { this.updateContext(); this.setCurrent(session); }
       }
@@ -583,6 +598,9 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
 
       /** Lo soltado sobre un diagrama: en uno de carpetas, carpetas y archivos; en uno UML, archivos como elementos. */
       private async addDropped(uris: vscode.Uri[], session: Session, ganttBefore?: string | null): Promise<void> {
+            // Un elemento de otro diagrama (clase, componente…) solo entra en los UML: ahí pasa a ser un nodo del proyecto.
+            if (!isUmlDropType(diagramType(session.document) ?? '')) uris = uris.filter(uri => !uri.fragment || /\.use-case\.tad$/i.test(uri.path));
+            if (!uris.length) return;
             if (diagramType(session.document) === FOLDER_TYPE) await this.addToFolderDiagram(uris, session);
             else if (diagramType(session.document) === 'gantt') await this.addToGanttDiagram(uris, session, ganttBefore ?? null);
             else if (diagramType(session.document) === 'activity') await this.addToActivityDiagram(uris, session);
@@ -642,6 +660,10 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
       private async addToUmlDiagram(items: vscode.Uri[], session: Session): Promise<void> {
             const type = diagramType(session.document) ?? '';
             if (!isUmlDropType(type)) return;
+            // Lo que ya usa otro diagrama del proyecto se separa de él como nodo, y aquí entra ese nodo.
+            const before = await elementIds(session.document.uri);
+            items = await nodesForDrop(items, session.document.uri, type);
+            if (!items.length) return;
             const current = parseObject(session.document.getText());
             if (!current) { void vscode.window.showWarningMessage('El diagrama no es un JSON válido: corrígelo como texto antes de añadirle elementos.'); return; }
             const code = typeof current['code'] === 'string' ? current['code'] : '';
@@ -649,10 +671,13 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}] carpetas: [${result.folders.join(', ')}]`);
             // Dónde está cada clase que entró: guardado en el diagrama, para abrirla sin buscarla (ver class-paths.ts).
             if (result.added.length && result.files.size) {
-                  const stored = classFilesEntries(current);
+                  const stored = current[CLASS_FILES_KEY] as object | undefined;
                   await replaceDocument(session.document, { ...current, classFiles: { ...stored, ...classFilesFor(session.document.uri, result.files) } }, () => undefined);
             }
-            if (result.added.length) await session.change({ kind: 'change', code: result.code }, true);
+            if (result.added.length) {
+                  await session.change({ kind: 'change', code: result.code }, true);
+                  await connectShared(session.document.uri, [...await elementIds(session.document.uri)].filter(id => !before.has(id)));
+            }
             const notes = [
                   ...(result.skipped.length ? [`Ya estaba en el diagrama: ${result.skipped.join(', ')}.`] : []),
                   ...(result.folders.length ? [`Las carpetas solo se añaden a los diagramas de carpetas (${result.folders.join(', ')}): suelta sus archivos.`] : []),
@@ -1241,7 +1266,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const promised = new Set(interfaces.flatMap(contract => contract.methods.filter(method => !method.isStatic).map(key)));
             const methods: MethodChoice[] = own.methods.map(method => ({ text: method.text, tags: [...tags(method), ...(!isInterface && promised.has(key(method)) ? ['implemented' as const] : [])] }));
             const seen = new Set(own.methods.map(key));
-            for (const base of parents) for (const method of base.methods) {
+            for (const base of parents) for (const method of base.methods.filter(item => !item.isConstructor)) {
                   if (seen.has(key(method)) || method.text.startsWith('-')) continue;
                   seen.add(key(method));
                   methods.push({ text: method.text, tags: [...tags(method), 'inherited', ...(promised.has(key(method)) ? ['implemented' as const] : [])] });
@@ -1635,6 +1660,20 @@ export async function openDiagramAt(uri: vscode.Uri, nodeId?: string): Promise<v
 async function postFolderDiagrams(document: vscode.TextDocument, panel: vscode.WebviewPanel): Promise<void> {
       const result = await folderDiagramsOf(document).catch(() => undefined);
       if (result) await panel.webview.postMessage({ kind: 'folderDiagrams', ...result } satisfies ToWebview);
+}
+
+/** Entradas pedidas por el lienzo: id del nodo y sus nombres desde la carpeta exterior. */
+function entriesOf(data: unknown): { id: string; names: string[] }[] {
+      return Array.isArray(data) ? data.filter((entry): entry is { id: string; names: string[] } =>
+            typeof entry?.id === 'string' && Array.isArray(entry.names) && entry.names.length > 0 && entry.names.every((name: unknown) => typeof name === 'string')) : [];
+}
+
+/** Las que no existen en el proyecto: se buscan en la carpeta vinculada o, sin ella, junto al diagrama y en el espacio de trabajo. */
+async function missingEntriesOf(document: vscode.TextDocument, entries: readonly { id: string; names: string[] }[]): Promise<string[]> {
+      const json = parseObject(document.getText()) ?? {};
+      const root = folderRoot(document.uri, json), beside = realOf(vscode.Uri.joinPath(document.uri, '..'));
+      const links = folderLinksOf(json, root ?? beside);
+      return missingEntries(root ? [root] : [beside, ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri)], entries, name => linkedPath(links, [name]));
 }
 
 async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: string; items: { folder: string[]; name: string; type: string; uri: string }[] }> {

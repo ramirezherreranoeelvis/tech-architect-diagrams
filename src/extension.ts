@@ -4,7 +4,8 @@ import { DiagramEditorProvider, STYLES_VIEW } from './diagram-editor';
 import { registerNewDiagramCommands } from './new-diagram';
 import { registerClassDiagrams } from './class-diagrams';
 import { registerDeleteDiagram } from './delete-diagram';
-import { ProjectsView } from './projects-view';
+import { registerClassNodes } from './class-nodes';
+import { ProjectsView, revealInProjects, selectedInProjects } from './projects-view';
 import { StylesDocuments } from './styles-document';
 
 /** Registra el editor de diagramas para los archivos *.tadiagram y los comandos para cambiar entre diagrama y texto. */
@@ -33,6 +34,8 @@ export function activate(context: vscode.ExtensionContext): void {
             // Clic derecho en un método del código → "Crear secuencia desde este método".
             registerSequenceFromMethod(openDiagramAt),
             registerDiagramInstances(),
+            // Clases, componentes y participantes separados de su diagrama como nodos del proyecto.
+            registerClassNodes({ selected: selectedInProjects, open: openDiagramAt, reveal: uri => revealInProjects(uri, { focus: false }) }),
             // Menú contextual de Proyectos: lo mismo que en el explorador de VS Code.
             vscode.commands.registerCommand('techArchitect.projects.revealInExplorer', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('revealInExplorer', uri)),
             vscode.commands.registerCommand('techArchitect.projects.revealInOS', (uri?: vscode.Uri) => uri && vscode.commands.executeCommand('revealFileInOS', uri)),
