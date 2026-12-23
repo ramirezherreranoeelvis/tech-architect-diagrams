@@ -33,8 +33,7 @@ export const NEW_DIAGRAMS: readonly { type: string; title: string; group: 'uml' 
       { type: 'system', title: 'Sistema', group: null, fileName: 'sistema' },
 ];
 
-/** Los que se crean desde la extensión (Diagrama y Proyecto diagrama): sin BPMN ni Macroprocesos, que se siguen abriendo. */
-// Estados y despliegue no se crean desde la extensión (los que ya existen se siguen abriendo).
+/** Los que se crean desde la extensión (Diagrama y Proyecto diagrama): sin BPMN, Macroprocesos, Estados ni Despliegue, que solo existen en la web (al abrirlos se avisa). */
 export const CREATABLE_DIAGRAMS = NEW_DIAGRAMS.filter(diagram => diagram.group !== 'bpmn' && !['macro-process', 'state', 'deployment'].includes(diagram.type));
 
 /**

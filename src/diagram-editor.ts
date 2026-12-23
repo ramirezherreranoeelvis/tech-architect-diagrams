@@ -10,9 +10,11 @@ import { findPath, openFound, resolveRoot, rootEntry, rootPath, missingEntries }
 import { StylesDocuments } from './styles-document';
 import { CLASS_FILES_KEY, classFilesFor } from './class-paths';
 import { connectShared, elementIds, nodesForDrop } from './class-nodes';
-import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath, addMissing, folderHiddenOf, isHidden, parentOf, rootIdOf, topFolders, trackHidden, type FolderHidden } from './folder-drop';
+import { folderInnerCode, realFolder, addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath, addMissing, folderHiddenOf, isHidden, parentOf, rootIdOf, topFolders, trackHidden, type FolderHidden } from './folder-drop';
+import { linkedDiagramsOf, trackLinkedDiagrams, withLinkedDiagrams } from './linked-diagrams';
+import { diagramsInside, trashDiagram } from './delete-diagram';
 import { addToUmlCode, isUmlDropType } from './uml-drop';
-import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
+import { NODE_SUFFIX, diagramElements, childDiagramsFolder, insideTad, isProjectDiagram, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
 import { CLASS_LANGUAGES, classElements, classSource, languagesOf, pickLanguages } from './class-languages';
 import { memberOffset } from './member-line';
 import { SYNC_ACTIONS, classNames, slotsAsAttributes, classUsers, findClassFile, insertMembers, locateElement, relationsOf, restorableMembers, rewriteInheritance, withInheritance, planSync, type SyncAction } from './member-sync';
@@ -49,7 +51,7 @@ type ToWebview =
       | { kind: 'runAction'; id: string };
 /** Opciones de vista compartidas por los webviews (ver ViewState en src/vscode/host.ts); no van en el diagrama. */
 type ViewState = Record<string, unknown>;
-type ThemeOption = { code: string; name: string; type: 'light' | 'dark' };
+type ThemeOption = { code: string; name: string; type: 'light' | 'dark' | 'auto' };
 type FromWebview =
       | { kind: 'ready' }
       | { kind: 'themes'; current: string; options: ThemeOption[] }
@@ -68,7 +70,7 @@ type FromWebview =
 const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
 /** Diagrama de carpetas: se vincula a la carpeta del proyecto (`"root"`, ver folder-link.ts). */
 const FOLDER_TYPE = 'folder';
-const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'folderLinks', 'folderHidden', 'classFiles', 'nodeFiles', 'code', 'styles'];
+const KEY_ORDER = ['type', 'theme', 'relationshipRoutingMode', 'languages', 'source', 'pending', 'pendingFolders', 'root', 'folderLinks', 'folderHidden', 'linkedDiagrams', 'classFiles', 'nodeFiles', 'code', 'styles'];
 
 /** Claves del diagrama de carpetas que acompañan a su código (ver folder-drop.ts). */
 interface FolderKeys { folderLinks?: Record<string, unknown>; folderHidden?: FolderHidden }
@@ -264,6 +266,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   label: option.name, code: option.code, description: option.code === themes.current ? 'actual' : undefined,
             });
             const items: (vscode.QuickPickItem & { code?: string })[] = [
+                  { label: 'Según VS Code', kind: vscode.QuickPickItemKind.Separator }, ...themes.options.filter(option => option.type === 'auto').map(item),
                   { label: 'Claros', kind: vscode.QuickPickItemKind.Separator }, ...themes.options.filter(option => option.type === 'light').map(item),
                   { label: 'Oscuros', kind: vscode.QuickPickItemKind.Separator }, ...themes.options.filter(option => option.type === 'dark').map(item),
             ];
@@ -407,6 +410,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                               else if (message.id === 'compactDeep') await this.compactDeep(session, message.data);
                               else if (message.id === 'addParentFolder') await this.addParentFolder(session, message.data);
                               else if (message.id === 'addMissingFolders' || message.id === 'addMissingEntries') await this.addMissingEntries(session, message.data, message.id === 'addMissingFolders');
+                              else if (message.id === 'linkedDiagram') await this.linkedDiagram(session, message.data);
                               else if (message.id === 'refreshFolder') await this.refreshFolderNode(session, message.data);
                               else if (message.id === 'openDiagram') { const uri = (message.data as { uri?: unknown } | undefined)?.uri; if (typeof uri === 'string') await openDiagramAt(vscode.Uri.parse(uri)); }
                               else if (message.id === 'classMethods') await this.classMethodsOf(session, message.data);
@@ -502,7 +506,9 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   void vscode.window.showWarningMessage('El archivo no es un JSON válido: corrígelo como texto antes de editar el diagrama.');
                   return;
             }
-            const next = { ...current };
+            let next = { ...current };
+            // Una carpeta con su propio diagrama lo conserva al moverla o renombrarla.
+            if (change.code !== undefined && typeof current['code'] === 'string') next = withLinkedDiagrams(next, trackLinkedDiagrams(current['code'], change.code, linkedDiagramsOf(current)));
             if (change.theme !== undefined) next['theme'] = change.theme;
             // Enrutamiento de relaciones elegido en el panel de estilos (sin él, el del tipo de diagrama).
             if (change.routing !== undefined) next['relationshipRoutingMode'] = change.routing;
@@ -727,11 +733,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const here = realOf(vscode.Uri.joinPath(session.document.uri, '..'));
             if (type === FOLDER_TYPE) {
                   const base = folderRoot(session.document.uri, current) ?? here;
-                  const entries = await vscode.workspace.fs.readDirectory(base).then(value => value, () => [] as [string, vscode.FileType][]);
-                  const items = entries
-                        .filter(([name, kind]) => !name.startsWith('.') && !((kind & vscode.FileType.Directory) && SKIPPED_FOLDERS.includes(name)))
-                        .sort(([a, kindA], [b, kindB]) => Number((kindB & vscode.FileType.Directory) !== 0) - Number((kindA & vscode.FileType.Directory) !== 0) || a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
-                        .map(([name]) => vscode.Uri.joinPath(base, name));
+                  const items = await folderItems(base);
                   if (!items.length) { void vscode.window.showInformationMessage(`No hay carpetas ni archivos en ${vscode.workspace.asRelativePath(base)}.`); return; }
                   const code = typeof current['code'] === 'string' ? current['code'] : '';
                   const result = await addToFolderCode(code, items, () => base, current['folderLinks'] && typeof current['folderLinks'] === 'object' ? current['folderLinks'] as Record<string, unknown> : {});
@@ -1170,13 +1172,12 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             }
             const element = slotsAsAttributes(found.element);
             if (info.action === 'sequenceFromMethod') {
-                  // "Crear diagrama desde un método": el panel con quién lo llama y la vista previa (ver sequence-from-method.ts);
-                  // desde un diagrama de comunicación propone comunicación.
+                  // "Crear diagrama → Secuencia / Comunicación": el panel con quién lo llama y la vista previa (ver sequence-from-method.ts).
                   const method = (data as { method?: unknown }).method;
                   const languages = diagramType(session.document) === 'class' ? languagesOf(json) : [];
                   await sequenceFromClass({ names: classNames(element), method: typeof method === 'string' ? method : undefined, near: session.document.uri,
                         languages: languages.length ? languages : undefined, folder: vscode.Uri.joinPath(session.document.uri, '..'),
-                        diagram: diagramType(session.document) === 'communication' ? 'communication' : 'sequence' }, openDiagramAt);
+                        diagram: (data as { diagram?: unknown }).diagram === 'communication' ? 'communication' : 'sequence' }, openDiagramAt);
                   return;
             }
             if (info.action === 'createClass') { await this.createClassFile(session, element, found.folders); return; }
@@ -1377,6 +1378,64 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const hidden = folderHiddenOf(json);
             if (result.rest.length) hidden[result.key] = result.rest; else delete hidden[result.key];
             await session.change({ kind: 'change', code: result.code }, true, { folderHidden: hidden });
+      }
+
+      /** Diagrama de carpetas propio de una carpeta: crearlo y vincularlo, abrirlo (clic de la rueda) o quitar el vínculo. */
+      private async linkedDiagram(session: Session, data: unknown): Promise<void> {
+            const info = data as { action?: unknown; nodeId?: unknown; names?: unknown } | undefined;
+            const document = session.document, json = parseObject(document.getText());
+            if (!json || diagramType(document) !== FOLDER_TYPE || typeof info?.nodeId !== 'string' || !Array.isArray(info.names)) return;
+            const id = info.nodeId, names = info.names.filter((name): name is string => typeof name === 'string');
+            const label = names.at(-1) ?? id, entry = linkedDiagramsOf(json)[id];
+            const target = entry === undefined ? undefined : resolveRoot(document.uri, entry);
+            const exists = (uri: vscode.Uri) => vscode.workspace.fs.stat(uri).then(() => true, () => false);
+            /** Guarda el vínculo (o lo quita). El diagrama se guarda en el acto si no tenía otros cambios sin guardar. */
+            const link = async (value?: string) => {
+                  const current = parseObject(document.getText());
+                  if (!current) return;
+                  const links = linkedDiagramsOf(current), dirty = document.isDirty;
+                  if (value === undefined) delete links[id]; else links[id] = value;
+                  await replaceDocument(document, withLinkedDiagrams(current, links), () => undefined);
+                  if (!dirty) await document.save();
+            };
+            if (info.action === 'create') {
+                  if (target && await exists(target)) { await openDiagramAt(target); return; }
+                  const base = folderRoot(document.uri, json) ?? realOf(vscode.Uri.joinPath(document.uri, '..'));
+                  const folder = await realFolder(base, names.flatMap(name => name.split('/')).filter(Boolean), folderLinksOf(json, base), rootIdOf(id));
+                  // En un proyecto, dentro de este diagrama; si no, a su lado.
+                  const place = isProjectDiagram(document.uri) ? childDiagramsFolder(document.uri) : vscode.Uri.joinPath(document.uri, '..');
+                  const name = label.replace(/[\\/:*?"<>|.]+/g, '-').replace(/^-+|-+$/g, '').trim() || 'carpeta';
+                  let uri = vscode.Uri.joinPath(place, `${name}.folder.tad`);
+                  for (let number = 2; await exists(uri); number++) uri = vscode.Uri.joinPath(place, `${name}-${number}.folder.tad`);
+                  // Con lo que tiene la carpeta real (como "Agregar todo"); si solo está en el diagrama, con lo dibujado dentro.
+                  const code = folder ? (await addToFolderCode('', await folderItems(folder), () => folder)).code : folderInnerCode(typeof json['code'] === 'string' ? json['code'] : '', id);
+                  try {
+                        await vscode.workspace.fs.createDirectory(place);
+                        await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(`${JSON.stringify({ ...(json['theme'] !== undefined ? { theme: json['theme'] } : {}), ...(folder ? { root: rootPath(uri, folder) } : {}), code }, null, 2)}\n`));
+                  } catch (error) { void vscode.window.showErrorMessage(`No se pudo crear el diagrama de ${label}: ${(error as Error).message}`); return; }
+                  await link(rootPath(document.uri, uri));
+                  log.info(`[${path.posix.basename(document.uri.path)}] ${id} vinculada a ${vscode.workspace.asRelativePath(uri)}`);
+                  if (await vscode.window.showInformationMessage(`Diagrama de ${label} creado y vinculado. Clic con la rueda sobre la carpeta para abrirlo.`, 'Abrir') === 'Abrir') await openDiagramAt(uri);
+                  return;
+            }
+            if (!target) return;
+            const file = path.posix.basename(target.path), found = await exists(target);
+            if (info.action === 'open') {
+                  if (found) { await openDiagramAt(target); return; }
+                  if (await vscode.window.showWarningMessage(`El diagrama vinculado a ${label} (${file}) ya no existe.`, 'Desvincular') === 'Desvincular') await link();
+                  return;
+            }
+            if (info.action !== 'unlink') return;
+            if (!found) { await link(); return; }
+            const inside = (await diagramsInside(target)).length;
+            const keep = 'Solo quitar el vínculo', remove = 'Borrar también el diagrama';
+            const answer = await vscode.window.showWarningMessage(`¿Desvincular ${file} de la carpeta ${label}?`, {
+                  modal: true,
+                  detail: `Puedes conservar el diagrama o moverlo a la papelera${inside ? `, con ${inside === 1 ? 'el diagrama que tiene' : `los ${inside} diagramas que tiene`} dentro` : ''}. La carpeta del proyecto no se toca.`,
+            }, keep, remove);
+            if (answer === undefined) return;
+            await link();
+            if (answer === remove) await trashDiagram(target).then(undefined, error => vscode.window.showErrorMessage(`No se pudo borrar ${file}: ${(error as Error).message}`));
       }
 
       private async compactDeep(session: Session, data: unknown): Promise<void> {
@@ -1587,6 +1646,15 @@ function pendingOf(document: vscode.TextDocument): string | undefined {
 
 /** Carpetas que no se añaden con "Agregar todo" (compilación, dependencias). */
 const SKIPPED_FOLDERS = ['node_modules', '.git', '.angular', '.gradle', '.idea', '.next', '.nuxt', '.venv', '__pycache__', 'dist', 'out', 'target', 'build', 'bin', 'obj', 'coverage'];
+
+/** Lo que entra de una carpeta con "Agregar todo": sus carpetas y archivos, sin los ocultos ni los de compilación. */
+async function folderItems(base: vscode.Uri): Promise<vscode.Uri[]> {
+      const entries = await vscode.workspace.fs.readDirectory(base).then(value => value, () => [] as [string, vscode.FileType][]);
+      return entries
+            .filter(([name, kind]) => !name.startsWith('.') && !((kind & vscode.FileType.Directory) && SKIPPED_FOLDERS.includes(name)))
+            .sort(([a, kindA], [b, kindB]) => Number((kindB & vscode.FileType.Directory) !== 0) - Number((kindA & vscode.FileType.Directory) !== 0) || a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+            .map(([name]) => vscode.Uri.joinPath(base, name));
+}
 
 /** Carpeta real de un diagrama de carpetas: la vinculada (`"root"`) o, en un proyecto (.tad), la que le corresponde. */
 function folderRoot(diagram: vscode.Uri, json: Record<string, unknown>): vscode.Uri | undefined {

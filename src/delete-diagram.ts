@@ -59,6 +59,19 @@ async function deleteDiagram(diagram: vscode.Uri): Promise<void> {
       if (cases) await useCaseFileDeleted(diagram, cases);
 }
 
+/** Los diagramas que un diagrama tiene dentro (en su carpeta `X.<tipo>.diagrams`). */
+export async function diagramsInside(diagram: vscode.Uri): Promise<vscode.Uri[]> {
+      return vscode.workspace.findFiles(new vscode.RelativePattern(childDiagramsFolder(diagram), '**/*.{tad,tadiagram}'));
+}
+
+/** Un diagrama a la papelera, con los que tiene dentro (quien llama ya preguntó). */
+export async function trashDiagram(diagram: vscode.Uri): Promise<void> {
+      await trash(diagram);
+      const inside = childDiagramsFolder(diagram);
+      if (await vscode.workspace.fs.stat(inside).then(() => true, () => false)) await trash(inside, true);
+      await pruneEmptyMirror(vscode.Uri.joinPath(diagram, '..'));
+}
+
 /** Carpetas del espacio de trabajo y la carpeta `.tad` de un proyecto: no se borran desde Proyectos. */
 function isProtected(uri: vscode.Uri): boolean {
       const same = (other: vscode.Uri) => other.toString().toLowerCase() === uri.toString().toLowerCase();

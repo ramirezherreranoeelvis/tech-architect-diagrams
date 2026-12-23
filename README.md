@@ -91,10 +91,10 @@ Dentro hay un JSON:
 
 ## Tipos de diagrama
 
-- **UML**: casos de uso, clases, secuencia, comunicación, actividad, estados, objetos, componentes, despliegue.
+- **UML**: casos de uso, clases, secuencia, comunicación, actividad, objetos, componentes.
 - **Entidad-relación**: lógico, MySQL, PostgreSQL, SQL Server.
 - **Otros**: flujo, Gantt, componentes web, carpetas / paquetes.
-- **Solo abrir**: BPMN y macroprocesos.
+- **Solo en la versión web**: BPMN, macroprocesos, estados y despliegue.
 
 ## Lo que hace con tu código
 

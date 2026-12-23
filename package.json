@@ -2,7 +2,7 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.146",
+  "version": "0.0.149",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -32,7 +32,6 @@
     "er diagram",
     "sql",
     "gantt",
-    "bpmn",
     "diagrama",
     "arquitectura",
     "casos de uso"

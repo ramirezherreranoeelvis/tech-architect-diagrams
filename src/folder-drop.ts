@@ -495,6 +495,16 @@ function locateFolder(code: string, nodeId: string): { start: number; end: numbe
       return found.find(item => item.path.toLowerCase() === wanted) ?? found.find(item => item.path.toLowerCase().endsWith(`.${wanted}`));
 }
 
+/** Lo que hay escrito dentro de una carpeta del diagrama, como código de otro diagrama. */
+export function folderInnerCode(code: string, nodeId: string): string {
+      const plain = plainFolderCode(code).replace(/\r\n/g, '\n');
+      const at = locateFolder(plain, nodeId);
+      if (!at || at.end <= at.start) return '';
+      const lines = plain.split('\n').slice(at.start + 1, at.end).filter(line => line.trim());
+      const indent = Math.min(...lines.map(line => line.length - line.trimStart().length));
+      return lines.map(line => line.slice(indent)).filter(line => /^\s|^(?:folder|package|file)\b|^\}/i.test(line)).join('\n');
+}
+
 /** Carpeta reducida: su contenido directo como lista (sin carpetas de compilación ni ocultas). */
 async function folderLines(folder: vscode.Uri, name: string, ids: Set<string>, ownId?: string): Promise<string[]> {
       const children = await visibleChildren(folder);
@@ -582,7 +592,7 @@ function listBlocks(code: string): ListBlock[] {
 }
 
 /** La carpeta del disco con esos nombres: desde la base, o sin el primero si es la propia base. */
-async function realFolder(base: vscode.Uri, names: string[], links?: FolderLinks, root?: string): Promise<vscode.Uri | undefined> {
+export async function realFolder(base: vscode.Uri, names: string[], links?: FolderLinks, root?: string): Promise<vscode.Uri | undefined> {
       // Una suelta vinculada (y lo de dentro): su carpeta real, no la que le tocaría por su sitio en el diagrama.
       const linked = linkedPath(links, names, root);
       if (linked) {
