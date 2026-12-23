@@ -30,6 +30,8 @@ function methodOf(text: string): Method | undefined {
 
 /** El método del archivo como miembro del diagrama, con sus propiedades UML. */
 function memberOf(method: JavaMethodInfo): string {
+      // El texto ya trae `{static}` o `{abstract}` del lector: no se repiten.
+      if (/\{[^}]*\}\s*$/.test(method.text)) return method.text;
       const props = [...(method.isStatic ? ['static'] : []), ...(method.isAbstract ? ['abstract'] : [])];
       return `${method.text}${props.length ? ` {${props.join(', ')}}` : ''}`;
 }

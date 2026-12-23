@@ -113,6 +113,7 @@ Cada tema está explicado paso a paso en la [documentación](https://www.techarc
 | Gesto | Qué hace |
 |---|---|
 | **Clic con la rueda** en una clase o participante | Abre su archivo al lado |
+| **Clic con la rueda** en un atributo o método (clases y componentes) | Abre la clase en él |
 | **Clic con la rueda** en un mensaje vinculado | Abre la clase en ese método |
 | **Ctrl+C / Ctrl+V** en Proyectos | Copia un diagrama y pega una instancia |
 | **Shift** al soltar desde el Explorador | Añade lo arrastrado al diagrama |

@@ -14,6 +14,7 @@ import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncF
 import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
 import { CLASS_LANGUAGES, classElements, classSource, languagesOf, pickLanguages } from './class-languages';
+import { memberOffset } from './member-line';
 import { SYNC_ACTIONS, classNames, slotsAsAttributes, classUsers, findClassFile, insertMembers, locateElement, relationsOf, restorableMembers, rewriteInheritance, withInheritance, planSync, type SyncAction } from './member-sync';
 import { type JavaMethodInfo } from './java-members';
 import { planRefresh } from './code-refresh';
@@ -1102,7 +1103,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
       private async openClass(session: Session, data: unknown): Promise<void> {
             const json = parseObject(session.document.getText());
             const nodeId = (data as { nodeId?: unknown } | undefined)?.nodeId;
-            const method = (data as { method?: unknown } | undefined)?.method;
+            const { method, member } = (data ?? {}) as { method?: unknown; member?: unknown };
             if (!json || typeof json['code'] !== 'string' || typeof nodeId !== 'string') return;
             // Un caso de uso (también dentro de un sistema): su caso general, solo él; si aún es del diagrama, se avisa.
             const useCase = json['code'].split(/\r?\n/).map(useCaseOfLine).find(item => item?.id === nodeId.split('.').pop());
@@ -1119,12 +1120,13 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const names = classNames(found.element);
             const file = (await findClassFile(names, session.document.uri, this.classLanguages(session)))?.uri;
             if (!file) { void vscode.window.showInformationMessage(`No se encontró el archivo de ${names[0]}. Créalo con clic derecho → Sincronización → Crear clase.`); return; }
-            await this.openClassFile(file, typeof method === 'string' ? method : undefined);
+            await this.openClassFile(file, typeof method === 'string' ? method : undefined, typeof member === 'string' ? { names, text: member } : undefined);
       }
 
-      /** Una clase abierta al lado; con `method`, en él (resaltado un momento). */
-      private async openClassFile(file: vscode.Uri, method?: string): Promise<void> {
-            const line = method ? methodLine(await vscode.workspace.openTextDocument(file), method) : undefined;
+      /** Una clase abierta al lado; con `method` o `member` (un atributo o método de la clase del diagrama), en él (resaltado un momento). */
+      private async openClassFile(file: vscode.Uri, method?: string, member?: { names: readonly string[]; text: string }): Promise<void> {
+            const line = member ? memberLine(await vscode.workspace.openTextDocument(file), member.names, member.text)
+                  : method ? methodLine(await vscode.workspace.openTextDocument(file), method) : undefined;
             if (line) {
                   const editor = await vscode.window.showTextDocument(file, { viewColumn: vscode.ViewColumn.Beside, preview: true, selection: line.name });
                   editor.revealRange(line.whole, vscode.TextEditorRevealType.InCenter);
@@ -1707,6 +1709,14 @@ async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: 
  * La declaración del método `name` en un archivo de código: la primera línea que lo declara (no una llamada: sin
  * `.`, `=` ni `return` antes, con un tipo, modificador o `def`/`fun`/`func`/`fn` delante, o en la línea él solo).
  */
+function memberLine(document: vscode.TextDocument, names: readonly string[], text: string): { name: vscode.Range; whole: vscode.Range } | undefined {
+      const language = languageOfFile(document.uri.path);
+      const found = language && memberOffset(document.getText(), language, names, text);
+      if (!found) return undefined;
+      const name = new vscode.Range(document.positionAt(found.start), document.positionAt(found.start + found.length));
+      return { name, whole: document.lineAt(name.start.line).range };
+}
+
 export function methodLine(document: vscode.TextDocument, name: string): { name: vscode.Range; whole: vscode.Range } | undefined {
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const declaration = new RegExp(`^\\s*(?:(?:[@\\w<>\\[\\],?.:]+\\s+)*?)(${escaped})\\s*(?:<[^>]*>\\s*)?\\(`);
