@@ -10,7 +10,7 @@ import { findPath, openFound, resolveRoot, rootEntry, rootPath, missingEntries }
 import { StylesDocuments } from './styles-document';
 import { CLASS_FILES_KEY, classFilesFor } from './class-paths';
 import { connectShared, elementIds, nodesForDrop } from './class-nodes';
-import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath, addMissing, folderHiddenOf, isHidden, parentOf, trackHidden, type FolderHidden } from './folder-drop';
+import { addToFolderCode, applyFolderOps, compactToContent, refreshFolder, syncFoldersWithDisk, isDiagramEntry, describeFolderOp, fillExpandedFolders, folderLinksOf, folderOpsOf, linkedPath, addMissing, folderHiddenOf, isHidden, parentOf, rootIdOf, topFolders, trackHidden, type FolderHidden } from './folder-drop';
 import { addToUmlCode, isUmlDropType } from './uml-drop';
 import { NODE_SUFFIX, diagramElements, insideTad, mirrorOf, projectOf, readCode, realOf, type DiagramElement } from './tad-project';
 import { CLASS_LANGUAGES, classElements, classSource, languagesOf, pickLanguages } from './class-languages';
@@ -35,7 +35,7 @@ interface MethodChoice { text: string; tags: MethodTag[] }
 
 type ToWebview =
       | { kind: 'classMethods'; requestId: number; methods: MethodChoice[] }
-      | { kind: 'folderDiagrams'; base: string; items: { folder: string[]; name: string; type: string; uri: string }[] }
+      | { kind: 'folderDiagrams'; base: string; roots?: Record<string, string[]>; items: { folder: string[]; name: string; type: string; uri: string }[] }
       | { kind: 'missingEntries'; ids: string[] }
       | { kind: 'focusNode'; nodeId: string }
       /** "Agregar carpeta padre": el nombre y la ruta de la carpeta real en la que el lienzo mete el nodo. */
@@ -58,7 +58,7 @@ type FromWebview =
       | { kind: 'linkFiles'; uris: string[]; fromProjects?: boolean; ganttBefore?: string | null }
       /** Diagnóstico (p. ej. qué trae un arrastre): va al registro "TechArchitect" de la extensión. */
       | { kind: 'log'; message: string }
-      | { kind: 'openNode'; names: string[]; reveal?: boolean }
+      | { kind: 'openNode'; names: string[]; id?: string; reveal?: boolean }
       /** Acción del menú del lienzo: `addAll` ("Agregar todo"), `applySql` / `discardSql` (cambios pendientes del SQL). */
       | { kind: 'hostAction'; id: string; data?: unknown }
       | { kind: 'selection'; selection: unknown }
@@ -395,7 +395,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                               return;
                         }
                         if (message.kind === 'themes') { session.themes = { current: message.current, options: message.options }; return; }
-                        if (message.kind === 'openNode') { await this.openNode(document, message.names, message.reveal); return; }
+                        if (message.kind === 'openNode') { await this.openNode(document, message.names, message.reveal, message.id); return; }
                         if (message.kind === 'hostAction') {
                               if (message.id === 'addAll') await this.addAll(session);
                               else if (message.id === 'refreshFromCode') await this.refreshFromCode(session);
@@ -542,8 +542,8 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   if (typeof parent?.nodeId !== 'string' || typeof parent.folderId !== 'string' || typeof parent.path !== 'string') continue;
                   links = { ...(links ?? stored) };
                   delete links[parent.nodeId];
-                  // En la raíz real no hace falta vínculo: se encuentra por su nombre.
-                  if (parent.path.includes('/')) links[parent.folderId] = parent.path;
+                  // En la raíz real no hace falta vínculo: se encuentra por su nombre (la propia base sí: dentro puede haber una igual).
+                  if (parent.path.includes('/') || parent.path === '.') links[parent.folderId] = parent.path;
                   hidden = { ...hidden, [parent.path]: '*' };
             }
             if (message.code === before && !links && !folders?.folderHidden) return undefined;
@@ -695,16 +695,22 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             if (!current) { void vscode.window.showWarningMessage('El diagrama no es un JSON válido: corrígelo como texto antes de añadirle carpetas.'); return; }
             const root = folderRoot(session.document.uri, current);
             const code = typeof current['code'] === 'string' ? current['code'] : '';
-            const result = await addToFolderCode(code, items, item => root ?? vscode.workspace.getWorkspaceFolder(item)?.uri);
+            // Los vínculos de lo que ya no está en el diagrama se olvidan: su id puede volver a usarse para otra carpeta.
+            const before = current['folderLinks'] && typeof current['folderLinks'] === 'object' ? current['folderLinks'] as Record<string, unknown> : {};
+            const stored = Object.fromEntries(Object.entries(before).filter(([id]) => new RegExp(`\\b(?:folder|package|file)\\s+${id}\\b`).test(code)));
+            const result = await addToFolderCode(code, items, item => root ?? vscode.workspace.getWorkspaceFolder(item)?.uri, stored);
+            // Sin carpeta vinculada las rutas se buscan junto al diagrama: la base (`.`) o lo de fuera de ella serían otras.
+            if (!root) for (const [id, link] of Object.entries(result.links)) if (link === '.' || link.startsWith('../')) delete result.links[id];
             log.info(`  añadido: [${result.added.join(', ')}] ya estaba: [${result.skipped.join(', ')}] vinculado: [${Object.entries(result.links).map(([id, link]) => `${id} → ${link}`).join(', ')}]`);
             // Las sueltas en la raíz del diagrama que no están en la raíz real: su ruta real, en el diagrama (no en el código).
-            const stored = current['folderLinks'] && typeof current['folderLinks'] === 'object' ? current['folderLinks'] as Record<string, unknown> : {};
+            const forgotten = Object.keys(stored).length !== Object.keys(before).length;
             // Las que entraron solo con lo elegido de dentro (`src` con `app`): lo demás no aparece al sincronizar.
             const partial = Object.fromEntries(result.partial.map(key => [key, '*' as const]));
             if (result.added.length) await session.change({ kind: 'change', code: result.code }, true, {
-                  ...(Object.keys(result.links).length ? { folderLinks: { ...stored, ...result.links } } : {}),
+                  ...(Object.keys(result.links).length || forgotten ? { folderLinks: { ...stored, ...result.links } } : {}),
                   ...(result.partial.length ? { folderHidden: { ...folderHiddenOf(current), ...partial } } : {}),
             });
+            if (result.added.length) await postFolderDiagrams(session.document, session.panel);
             if (result.skipped.length) void vscode.window.showInformationMessage(`Ya estaba en el diagrama: ${result.skipped.join(', ')}.`);
       }
 
@@ -728,7 +734,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                         .map(([name]) => vscode.Uri.joinPath(base, name));
                   if (!items.length) { void vscode.window.showInformationMessage(`No hay carpetas ni archivos en ${vscode.workspace.asRelativePath(base)}.`); return; }
                   const code = typeof current['code'] === 'string' ? current['code'] : '';
-                  const result = await addToFolderCode(code, items, () => base);
+                  const result = await addToFolderCode(code, items, () => base, current['folderLinks'] && typeof current['folderLinks'] === 'object' ? current['folderLinks'] as Record<string, unknown> : {});
                   log.info(`Agregar todo (${vscode.workspace.asRelativePath(base)}): añadido [${result.added.join(', ')}] ya estaba [${result.skipped.join(', ')}]`);
                   if (result.added.length) await session.change({ kind: 'change', code: result.code }, true);
                   else void vscode.window.showInformationMessage('Ya estaba todo en el diagrama.');
@@ -881,13 +887,14 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const links = folderLinksOf(current, base);
             const seen = new Set<string>();
             const missing: (vscode.QuickPickItem & { uri: vscode.Uri; folder: boolean })[] = [];
-            for (const entry of data as { names?: unknown; kind?: unknown }[]) {
+            for (const entry of data as { id?: unknown; names?: unknown; kind?: unknown }[]) {
                   const names = Array.isArray(entry?.names) ? entry.names.filter((name): name is string => typeof name === 'string') : [];
                   let parts = names.flatMap(name => name.split(/[\\/]+/)).map(part => part.trim()).filter(part => part && part !== '.' && part !== '..');
                   if (!parts.length || parts.some(part => part.startsWith('…') || /[:*?"<>|]/.test(part))) continue;
-                  const linked = linkedPath(links, parts);
-                  // La carpeta exterior del diagrama puede ser la propia carpeta base.
-                  if (!linked && parts[0].toLowerCase() === path.posix.basename(base.path).toLowerCase()) parts = parts.slice(1);
+                  const linked = linkedPath(links, parts, typeof entry.id === 'string' ? rootIdOf(entry.id) : undefined);
+                  // La carpeta exterior del diagrama puede ser la propia carpeta base (si no hay dentro otra con su nombre).
+                  if (!linked && parts[0].toLowerCase() === path.posix.basename(base.path).toLowerCase()
+                        && !await vscode.workspace.fs.stat(vscode.Uri.joinPath(base, parts[0])).then(() => true, () => false)) parts = parts.slice(1);
                   if (!parts.length) continue;
                   const uri = linked ?? vscode.Uri.joinPath(base, ...parts);
                   if (seen.has(uri.toString())) continue;
@@ -1351,7 +1358,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             if (!json || typeof info?.nodeId !== 'string' || !Array.isArray(info.names)) return;
             const names = info.names.filter((name): name is string => typeof name === 'string');
             const base = folderRoot(session.document.uri, json) ?? realOf(vscode.Uri.joinPath(session.document.uri, '..'));
-            const parent = await parentOf(names, base, folderLinksOf(json, base));
+            const parent = await parentOf(names, base, folderLinksOf(json, base), rootIdOf(info.nodeId));
             if (!parent) { void vscode.window.showInformationMessage(`${names.at(-1)} no tiene una carpeta padre dentro de ${vscode.workspace.asRelativePath(base)} (o no se encontró en el disco).`); return; }
             void session.panel.webview.postMessage({ kind: 'wrapFolder', nodeId: info.nodeId, ...parent } satisfies ToWebview);
       }
@@ -1485,7 +1492,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
        * Clic de la rueda sobre un nodo de un diagrama de carpetas: abre la carpeta o archivo que coincide.
        * Sin `"root"` se busca junto al diagrama y en las carpetas del espacio de trabajo.
        */
-      private async openNode(document: vscode.TextDocument, names: string[], reveal = false): Promise<void> {
+      private async openNode(document: vscode.TextDocument, names: string[], reveal = false, id?: string): Promise<void> {
             if (diagramType(document) !== FOLDER_TYPE || !names.length) return;
             const entry = rootEntry(parseObject(document.getText()) ?? {});
             const root = folderRoot(document.uri, parseObject(document.getText()) ?? {});
@@ -1494,7 +1501,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
                   : [document.uri.with({ path: path.posix.dirname(document.uri.path) }), ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri)];
             // Una suelta vinculada (o algo dentro de ella): su ruta real.
             const json = parseObject(document.getText()) ?? {};
-            const linked = linkedPath(folderLinksOf(json, root ?? realOf(vscode.Uri.joinPath(document.uri, '..'))), names);
+            const linked = linkedPath(folderLinksOf(json, root ?? realOf(vscode.Uri.joinPath(document.uri, '..'))), names, id === undefined ? undefined : rootIdOf(id));
             const stat = linked && await vscode.workspace.fs.stat(linked).then(value => value, () => undefined);
             if (linked && stat) { await openFound({ uri: linked, directory: (stat.type & vscode.FileType.Directory) !== 0 }, reveal); return; }
             const found = await findPath(bases, names, !!root);
@@ -1675,10 +1682,10 @@ async function missingEntriesOf(document: vscode.TextDocument, entries: readonly
       const json = parseObject(document.getText()) ?? {};
       const root = folderRoot(document.uri, json), beside = realOf(vscode.Uri.joinPath(document.uri, '..'));
       const links = folderLinksOf(json, root ?? beside);
-      return missingEntries(root ? [root] : [beside, ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri)], entries, name => linkedPath(links, [name]));
+      return missingEntries(root ? [root] : [beside, ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri)], entries, (name, id) => linkedPath(links, [name], rootIdOf(id)));
 }
 
-async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: string; items: { folder: string[]; name: string; type: string; uri: string }[] }> {
+async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: string; roots: Record<string, string[]>; items: { folder: string[]; name: string; type: string; uri: string }[] }> {
       const json = parseObject(document.getText()) ?? {};
       const base = folderRoot(document.uri, json) ?? realOf(vscode.Uri.joinPath(document.uri, '..'));
       // Los diagramas del proyecto viven en su `.tad` (`.tad/src/...`): se busca en la carpeta y en su espejo.
@@ -1702,7 +1709,7 @@ async function folderDiagramsOf(document: vscode.TextDocument): Promise<{ base: 
       }
       items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
       log.info(`Diagramas de carpetas: ${items.length} desde ${vscode.workspace.asRelativePath(base)}`);
-      return { base: path.posix.basename(base.path), items };
+      return { base: path.posix.basename(base.path), roots: await topFolders(json, base), items };
 }
 
 /**

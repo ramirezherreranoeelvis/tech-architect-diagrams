@@ -65,18 +65,18 @@ export async function findPath(bases: vscode.Uri[], names: string[], linked: boo
  * base; una carpeta que solo está en el diagrama no esconde lo real que tiene dentro (se sigue desde donde se estaba).
  * `linked`: la ruta real de una suelta vinculada.
  */
-export async function missingEntries(bases: readonly vscode.Uri[], entries: readonly { id: string; names: readonly string[] }[], linked: (name: string) => vscode.Uri | undefined): Promise<string[]> {
+export async function missingEntries(bases: readonly vscode.Uri[], entries: readonly { id: string; names: readonly string[] }[], linked: (name: string, id: string) => vscode.Uri | undefined): Promise<string[]> {
       const stats = new Map<string, Promise<boolean>>();
       const exists = (uri: vscode.Uri) => {
             const key = uri.toString();
             if (!stats.has(key)) stats.set(key, Promise.resolve(vscode.workspace.fs.stat(uri)).then(() => true, () => false));
             return stats.get(key)!;
       };
-      const found = async (base: vscode.Uri, names: readonly string[]) => {
+      const found = async (base: vscode.Uri, names: readonly string[], id: string) => {
             let at = base, last = false;
             for (const [index, name] of names.entries()) {
                   const parts = name.split(/[\\/]+/).map(part => part.trim()).filter(part => part && part !== '.');
-                  const link = index === 0 ? linked(name) : undefined;
+                  const link = index === 0 ? linked(name, id) : undefined;
                   const next = link ?? vscode.Uri.joinPath(at, ...parts);
                   last = parts.length > 0 && !parts.includes('..') && await exists(next);
                   if (last) at = next;
@@ -86,7 +86,7 @@ export async function missingEntries(bases: readonly vscode.Uri[], entries: read
             return last;
       };
       const missing = await Promise.all(entries.map(async entry => {
-            for (const base of bases) if (await found(base, entry.names)) return undefined;
+            for (const base of bases) if (await found(base, entry.names, entry.id)) return undefined;
             return entry.id;
       }));
       return missing.filter((id): id is string => id !== undefined);

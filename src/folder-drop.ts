@@ -12,8 +12,10 @@ import * as path from 'node:path';
  *   ninguna, al final del diagrama.
  * - Una carpeta soltada junto con algo de dentro (`src` y `src/app`) entra solo con eso: sus otras subcarpetas no
  *   aparecen (`partial`). Las intermedias que no se eligieron se unen en una ruta (`main/java/org/app`).
+ * - Cada carpeta del diagrama se reconoce por su ruta real (`stored`: sus `"folderLinks"`), no por su nombre: una
+ *   hija puede llamarse como su padre (`ventas/ventas`) y no se confunden.
  */
-export async function addToFolderCode(code: string, items: readonly vscode.Uri[], base: (item: vscode.Uri) => vscode.Uri | undefined): Promise<AddResult> {
+export async function addToFolderCode(code: string, items: readonly vscode.Uri[], base: (item: vscode.Uri) => vscode.Uri | undefined, stored: Readonly<Record<string, unknown>> = {}): Promise<AddResult> {
       let next = code;
       const added: string[] = [];
       const skipped: string[] = [];
@@ -35,9 +37,14 @@ export async function addToFolderCode(code: string, items: readonly vscode.Uri[]
             const root = base(item);
             const blocks = parseBlocks(next);
             // Solo dentro de la carpeta del diagrama que es su padre real; si no está, suelta en la raíz (y vinculada).
-            const target = parentTarget(blocks, segmentsOf(item, root));
-            const siblings = target ? target.entries : blocks.top;
-            if (siblings.some(entry => sameName(entry, name))) {
+            const known = root ? folderLinksOf({ code: next, folderLinks: { ...stored, ...links } }, root) : undefined;
+            const places = root ? await topPlaces(blocks.top, root, known) : new Map<string, vscode.Uri>();
+            const target = blockAt(blocks.roots, places, vscode.Uri.joinPath(item, '..'))
+                  ?? parentTarget({ roots: blocks.roots.filter(block => !places.has(block.id)) }, segmentsOf(item, root));
+            // En la raíz del diagrama puede haber otra con el mismo nombre que es otra carpeta (la hija y su padre).
+            const present = target ? target.entries.some(entry => sameName(entry, name))
+                  : blocks.top.some(entry => { const place = places.get(entry.id); return place ? samePlace(place, item) : sameName(entry, name); });
+            if (present) {
                   // Ya está: lo elegido de dentro entra en ella.
                   if (!inner.length) skipped.push(name);
                   for (const child of outermost(inner)) await add(child);
@@ -52,9 +59,10 @@ export async function addToFolderCode(code: string, items: readonly vscode.Uri[]
             added.push(name);
             // Suelta en la raíz del diagrama sin estar en la raíz real (`clase` de `src/main/java/org/clase`): se ve
             // independiente, pero queda vinculada a su carpeta real (clic de la rueda, actualizar, sincronizar).
-            const relative = root && path.posix.relative(root.path, item.path);
+            const relative = root && relativeKey(root, item);
             const id = /^(?:folder|package|file)\s+([A-Za-z_]\w*)/.exec(lines[0] ?? '')?.[1];
-            if (!target && id && relative && !relative.startsWith('..') && relative.includes('/')) links[id] = relative;
+            // También la propia carpeta base (`.`: dentro puede haber una con su nombre) y las de fuera de ella.
+            if (!target && id && relative && (relative === '.' || relative.includes('/')) && !/(?:^|\/)[A-Za-z]:/.test(relative)) links[id] = relative;
       };
       for (const item of outermost(chosen)) await add(item);
       return { code: next, added, skipped, links, partial };
@@ -109,34 +117,56 @@ export interface AddResult {
 
 /**
  * Carpetas y archivos sueltos en la raíz del diagrama vinculados a su ruta real (`"folderLinks"` del diagrama:
- * id → ruta desde la carpeta base). Por el nombre que se ve (o el id) de cada uno, en minúsculas, su Uri real.
+ * id → ruta desde la carpeta base).
  */
-export type FolderLinks = ReadonlyMap<string, vscode.Uri>;
+export interface FolderLinks {
+      /** Por el nombre que se ve (o el id) de cada uno, en minúsculas, su Uri real. */
+      names: ReadonlyMap<string, vscode.Uri>;
+      /** Por su id, la Uri real de su primera carpeta: dos sueltas pueden llamarse igual (una carpeta y su hija). */
+      ids: ReadonlyMap<string, vscode.Uri>;
+      /** Los ids de todo lo suelto, vinculado o no. */
+      tops: ReadonlySet<string>;
+}
+
+/** Id de la suelta de la raíz del diagrama en la que está un nodo (`ventas.ventas_2` → `ventas`). */
+export function rootIdOf(nodeId: string): string {
+      return nodeId.split('.')[0];
+}
 
 export function folderLinksOf(json: Record<string, unknown>, base: vscode.Uri): FolderLinks {
       const stored = json['folderLinks'];
-      const links = new Map<string, vscode.Uri>();
-      if (!stored || typeof stored !== 'object' || typeof json['code'] !== 'string') return links;
+      const links = new Map<string, vscode.Uri>(), ids = new Map<string, vscode.Uri>(), tops = new Set<string>();
+      const found: FolderLinks = { names: links, ids, tops };
+      if (!stored || typeof stored !== 'object' || typeof json['code'] !== 'string') return found;
       for (const line of plainFolderCode(json['code']).replace(/\r\n/g, '\n').split('\n')) {
             const top = /^(?:folder|package|file)\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w.]*)?(?:\s+as\s+(?:'([^']*)'|"([^"]*)"))?/.exec(line);
+            if (top) tops.add(top[1]);
             const relative = top && (stored as Record<string, unknown>)[top[1]];
             if (!top || typeof relative !== 'string' || !relative.trim()) continue;
             const uri = vscode.Uri.joinPath(base, ...relative.split('/').filter(Boolean));
+            ids.set(top[1], uri);
             // Compactada (`auth/sign-in`): el vínculo es el de su primera carpeta (`auth`).
             const label = (top[2] ?? top[3] ?? top[1]).split('/').map(part => part.trim()).filter(Boolean);
             links.set(label.join('/').toLowerCase(), vscode.Uri.joinPath(uri, ...label.slice(1)));
             if (label.length > 1 && !links.has(label[0].toLowerCase())) links.set(label[0].toLowerCase(), uri);
       }
-      return links;
+      return found;
 }
 
-/** La Uri real de una cadena de nombres del diagrama que empieza en una suelta vinculada; `undefined` si no empieza en una. */
-export function linkedPath(links: FolderLinks | undefined, names: readonly string[]): vscode.Uri | undefined {
-      if (!links?.size) return undefined;
+/**
+ * La Uri real de una cadena de nombres del diagrama que empieza en una suelta vinculada; `undefined` si no empieza en una.
+ * `root`: el id de esa suelta, si se sabe (sin él se busca por su nombre, que puede repetirse).
+ */
+export function linkedPath(links: FolderLinks | undefined, names: readonly string[], root?: string): vscode.Uri | undefined {
+      if (!links?.ids.size) return undefined;
       const parts = names.flatMap(name => name.split('/')).filter(Boolean);
+      if (root !== undefined && links.tops.has(root)) {
+            const own = links.ids.get(root);
+            return own && vscode.Uri.joinPath(own, ...parts.slice(1));
+      }
       // La suelta puede ser una ruta (`auth/sign-in`): vale la coincidencia más larga.
       for (let length = parts.length; length > 0; length--) {
-            const link = links.get(parts.slice(0, length).join('/').toLowerCase());
+            const link = links.names.get(parts.slice(0, length).join('/').toLowerCase());
             if (link) return vscode.Uri.joinPath(link, ...parts.slice(length));
       }
       return undefined;
@@ -166,7 +196,8 @@ export function relativeKey(base: vscode.Uri, folder: vscode.Uri): string {
  * deja de estarlo. Al separar una ruta (`src/app`), `src` queda solo con `app`. `undefined` si no cambia.
  */
 export async function trackHidden(before: string, after: string, hidden: FolderHidden, base: vscode.Uri, links?: FolderLinks): Promise<FolderHidden | undefined> {
-      const old = shownEntries(before), now = shownEntries(after);
+      const twins = repeatedTops(before, after);
+      const old = shownEntries(before, twins), now = shownEntries(after, twins);
       const next: FolderHidden = { ...hidden };
       for (const [key, block] of now.blocks) {
             const previous = old.blocks.get(key);
@@ -174,7 +205,7 @@ export async function trackHidden(before: string, after: string, hidden: FolderH
             const gone = previous ? [...previous.entries].filter(name => !block.entries.has(name)) : [];
             const back = previous ? [...block.entries].filter(name => !previous.entries.has(name)) : [];
             if (!split && !gone.length && !back.length) continue;
-            const folder = await realFolder(base, block.names, links);
+            const folder = await realFolder(base, block.names, links, block.root);
             if (!folder) continue;
             const disk = (await visibleChildren(folder)).map(item => item.child);
             const missing = disk.filter(name => !block.entries.has(name.toLowerCase()));
@@ -191,8 +222,8 @@ export async function trackHidden(before: string, after: string, hidden: FolderH
       if (Object.keys(next).length) {
             const own = path.posix.basename(base.path).toLowerCase();
             const present = new Set<string>();
-            for (const names of now.names) {
-                  const linked = linkedPath(links, names);
+            for (const { names, root } of now.names) {
+                  const linked = linkedPath(links, names, root);
                   if (linked) { present.add(relativeKey(base, linked).toLowerCase()); continue; }
                   present.add(names.join('/').toLowerCase());
                   if (names[0]?.toLowerCase() === own) present.add(names.slice(1).join('/').toLowerCase() || '.');
@@ -203,26 +234,29 @@ export async function trackHidden(before: string, after: string, hidden: FolderH
 }
 
 /** Lo que se ve en cada carpeta con bloque, por su ruta de nombres; y las carpetas de paso de las rutas compactadas. */
-function shownEntries(code: string): { blocks: Map<string, { names: string[]; entries: Set<string> }>; passed: Set<string>; names: string[][] } {
-      const blocks = new Map<string, { names: string[]; entries: Set<string> }>();
+function shownEntries(code: string, twins: ReadonlySet<string>): { blocks: Map<string, { names: string[]; root: string; entries: Set<string> }>; passed: Set<string>; names: { names: string[]; root: string }[] } {
+      const blocks = new Map<string, { names: string[]; root: string; entries: Set<string> }>();
       const passed = new Set<string>();
-      const names: string[][] = [];
+      const names: { names: string[]; root: string }[] = [];
       const stack: string[][] = [];
+      let root = '';
       const split = (label: string) => label.split('/').map(part => part.trim()).filter(Boolean);
-      const keyOf = (parts: readonly string[]) => parts.join('/').toLowerCase();
+      // Dos sueltas con el mismo nombre se distinguen por su id.
+      const keyOf = (parts: readonly string[]) => (twins.has(parts[0]?.toLowerCase() ?? '') ? `${root}#` : '') + parts.join('/').toLowerCase();
       for (const line of plainFolderCode(code).replace(/\r\n/g, '\n').split('\n')) {
             const declared = DECLARATION.exec(line);
             if (declared) {
+                  if (!stack.length) root = declared[3];
                   const own = split(declared[4] ?? declared[5] ?? declared[3]);
                   const parent = stack.at(-1) ?? [];
                   if (stack.length && own[0]) blocks.get(keyOf(parent))?.entries.add(own[0].toLowerCase());
                   const full = [...parent, ...own];
                   if (declared[2].toLowerCase() !== 'file') {
-                        for (let length = parent.length + 1; length < full.length; length++) { passed.add(keyOf(full.slice(0, length))); names.push(full.slice(0, length)); }
-                        names.push(full);
+                        for (let length = parent.length + 1; length < full.length; length++) { passed.add(keyOf(full.slice(0, length))); names.push({ names: full.slice(0, length), root }); }
+                        names.push({ names: full, root });
                   }
                   if (declared[6]) {
-                        if (!blocks.has(keyOf(full))) blocks.set(keyOf(full), { names: full, entries: new Set() });
+                        if (!blocks.has(keyOf(full))) blocks.set(keyOf(full), { names: full, root, entries: new Set() });
                         stack.push(full);
                   }
                   continue;
@@ -230,6 +264,22 @@ function shownEntries(code: string): { blocks: Map<string, { names: string[]; en
             if (/^\s*\}\s*$/.test(line)) stack.pop();
       }
       return { blocks, passed, names };
+}
+
+/** Nombres (el de su primera carpeta, en minúsculas) que llevan varias sueltas de la raíz del diagrama en alguno de los códigos. */
+function repeatedTops(...codes: string[]): Set<string> {
+      const repeated = new Set<string>();
+      for (const code of codes) {
+            const seen = new Set<string>();
+            for (const line of plainFolderCode(code).replace(/\r\n/g, '\n').split('\n')) {
+                  const top = /^\S/.test(line) ? DECLARATION.exec(line) : null;
+                  const name = top && (top[4] ?? top[5] ?? top[3]).split('/')[0].trim().toLowerCase();
+                  if (!name) continue;
+                  if (seen.has(name)) repeated.add(name);
+                  seen.add(name);
+            }
+      }
+      return repeated;
 }
 
 /** Una carpeta o un archivo del código: sangría, palabra, id, nombre y si abre bloque. */
@@ -253,7 +303,7 @@ async function visibleChildren(folder: vscode.Uri): Promise<{ child: string; isF
 export async function compactToContent(code: string, nodeId: string, names: string[], base: vscode.Uri, links?: FolderLinks, levels = 64): Promise<string | undefined> {
       code = plainFolderCode(code);
       const entry = locateFolder(code, nodeId);
-      let folder = await realFolder(base, names.flatMap(name => name.split('/')), links);
+      let folder = await realFolder(base, names.flatMap(name => name.split('/')), links, rootIdOf(nodeId));
       if (!entry) return undefined;
       const lines = code.replace(/\r\n/g, '\n').split('\n');
       const parts = [entry.label ?? entry.id];
@@ -307,9 +357,9 @@ async function directoryAt(uri: vscode.Uri): Promise<vscode.Uri | undefined> {
  * "Agregar carpeta padre" de una suelta en la raíz del diagrama: el nombre de la carpeta real que la contiene y su ruta
  * desde la base (`.` si es la propia base). `undefined` si no se encuentra o si ya es la base.
  */
-export async function parentOf(names: readonly string[], base: vscode.Uri, links?: FolderLinks): Promise<{ label: string; path: string } | undefined> {
+export async function parentOf(names: readonly string[], base: vscode.Uri, links?: FolderLinks, root?: string): Promise<{ label: string; path: string } | undefined> {
       const parts = names.flatMap(name => name.split('/')).filter(Boolean);
-      const entry = linkedPath(links, parts) ?? await realEntry(base, parts);
+      const entry = linkedPath(links, parts, root) ?? await realEntry(base, parts);
       if (!entry || !parts.length || !await statOf(entry)) return undefined;
       const parent = vscode.Uri.joinPath(entry, ...parts.map(() => '..'));
       if (parent.path !== base.path && !parent.path.startsWith(`${base.path.replace(/\/$/, '')}/`)) return undefined;
@@ -322,7 +372,7 @@ export async function parentOf(names: readonly string[], base: vscode.Uri, links
  * `rest`: lo que sigue sin mostrarse. `undefined` si no se encuentra la carpeta.
  */
 export async function addMissing(code: string, nodeId: string, names: string[], onlyFolders: boolean, base: vscode.Uri, links?: FolderLinks): Promise<{ code: string; added: number; rest: string[]; key: string } | undefined> {
-      const folder = await realFolder(base, names.flatMap(name => name.split('/')), links);
+      const folder = await realFolder(base, names.flatMap(name => name.split('/')), links, rootIdOf(nodeId));
       const found = await refreshFolder(code, nodeId, names, base, links);
       if (!folder || !found) return undefined;
       const adding = found.added.filter(item => item.isFolder || !onlyFolders);
@@ -477,7 +527,7 @@ export async function fillExpandedFolders(before: string, after: string, base: v
       // De abajo arriba: reemplazar una línea no mueve las de arriba.
       const leaves = blocks.flatMap(block => block.leaves.map(leaf => ({ block, leaf }))).sort((a, b) => b.leaf.line - a.leaf.line);
       for (const { block, leaf } of leaves) {
-            let folder = await realFolder(base, [...block.names, leaf.label ?? leaf.id], links);
+            let folder = await realFolder(base, [...block.names, leaf.label ?? leaf.id], links, rootIdOf(block.path));
             if (!folder) continue;
             // Compactada hasta su contenido: mientras dentro haya solo otra carpeta, se unen (`application/service`).
             const parts = [leaf.label ?? leaf.id];
@@ -532,9 +582,9 @@ function listBlocks(code: string): ListBlock[] {
 }
 
 /** La carpeta del disco con esos nombres: desde la base, o sin el primero si es la propia base. */
-async function realFolder(base: vscode.Uri, names: string[], links?: FolderLinks): Promise<vscode.Uri | undefined> {
+async function realFolder(base: vscode.Uri, names: string[], links?: FolderLinks, root?: string): Promise<vscode.Uri | undefined> {
       // Una suelta vinculada (y lo de dentro): su carpeta real, no la que le tocaría por su sitio en el diagrama.
-      const linked = linkedPath(links, names);
+      const linked = linkedPath(links, names, root);
       if (linked) {
             const stat = await vscode.workspace.fs.stat(linked).then(value => value, () => undefined);
             return stat && (stat.type & vscode.FileType.Directory) ? linked : undefined;
@@ -586,7 +636,52 @@ function parseBlocks(code: string): { top: Entry[]; roots: Block[] } {
       return { top, roots: roots.filter(block => block.close >= 0) };
 }
 
-/** Carpeta más profunda del diagrama que sigue la ruta (se saltan las primeras que no estén en el diagrama). */
+function samePlace(a: vscode.Uri, b: vscode.Uri): boolean {
+      const plain = (uri: vscode.Uri) => uri.path.replace(/\/$/, '').toLowerCase();
+      return plain(a) === plain(b);
+}
+
+/**
+ * Dónde está en el disco cada suelta de la raíz del diagrama (por su id): la de su vínculo o, sin él, la de su nombre
+ * desde la base. Las que no se encuentran (un diagrama escrito a mano) no salen: se reconocen por su nombre.
+ */
+export async function topPlaces(top: readonly { id: string; label?: string }[], base: vscode.Uri, links?: FolderLinks): Promise<Map<string, vscode.Uri>> {
+      const places = new Map<string, vscode.Uri>();
+      for (const entry of top) {
+            const names = (entry.label ?? entry.id).split('/').map(part => part.trim()).filter(Boolean);
+            const place = linkedPath(links, names, entry.id) ?? await realEntry(base, names)
+                  ?? (names.length === 1 && names[0].toLowerCase() === path.posix.basename(base.path).toLowerCase() ? base : undefined);
+            if (place) places.set(entry.id, place);
+      }
+      return places;
+}
+
+/** La primera carpeta real de cada suelta del diagrama (por su id), como ruta desde la base; las que no se encuentran no salen. */
+export async function topFolders(json: Record<string, unknown>, base: vscode.Uri): Promise<Record<string, string[]>> {
+      if (typeof json['code'] !== 'string') return {};
+      const { top } = parseBlocks(plainFolderCode(json['code']).replace(/\r\n/g, '\n'));
+      const places = await topPlaces(top.map(({ id, label }) => ({ id, label: (label ?? id).split('/')[0] })), base, folderLinksOf(json, base));
+      return Object.fromEntries([...places].map(([id, place]) => [id, path.posix.relative(base.path, place.path).split('/').filter(Boolean)]));
+}
+
+/** El bloque del diagrama que es esa carpeta real, siguiendo desde dónde está cada suelta. */
+function blockAt(roots: readonly Block[], places: ReadonlyMap<string, vscode.Uri>, folder: vscode.Uri): Block | undefined {
+      const find = (block: Block, place: vscode.Uri): Block | undefined => {
+            if (samePlace(place, folder)) return block;
+            for (const child of block.children) {
+                  const found = child.close >= 0 && find(child, vscode.Uri.joinPath(place, ...(child.label ?? child.id).split('/').filter(Boolean)));
+                  if (found) return found;
+            }
+            return undefined;
+      };
+      for (const block of roots) {
+            const place = places.get(block.id);
+            const found = place && find(block, place);
+            if (found) return found;
+      }
+      return undefined;
+}
+
 /**
  * La carpeta del diagrama que es la carpeta padre real del elemento: la ruta de bloques (con sus nombres compactados,
  * `java/org`) llega hasta el final de `segments`. Una antecesora más arriba no cuenta: el elemento queda suelto.
@@ -598,10 +693,10 @@ function parentTarget(blocks: { roots: Block[] }, segments: string[]): Block | u
             let level = blocks.roots, index = start;
             let found: Block | undefined;
             while (index < wanted.length) {
-                  const match = level.find(block => block.close >= 0 && (partsOf(block).every((part, offset) => wanted[index + offset] === part) || block.id.toLowerCase() === wanted[index]));
+                  const match = level.find(block => block.close >= 0 && partsOf(block).every((part, offset) => wanted[index + offset] === part));
                   if (!match) break;
                   found = match;
-                  index += match.label && partsOf(match).every((part, offset) => wanted[index + offset] === part) ? partsOf(match).length : 1;
+                  index += partsOf(match).length;
                   level = match.children;
             }
             if (found && index === wanted.length) return found;
@@ -618,9 +713,9 @@ function segmentsOf(item: vscode.Uri, base: vscode.Uri | undefined): string[] {
       return [path.posix.basename(base.path), ...relative.split('/').filter(Boolean)];
 }
 
+/** Por el nombre que se ve: el id de `file ventas as 'ventas.ts'` no es la carpeta `ventas`. */
 function sameName(entry: Entry, name: string): boolean {
-      const wanted = name.toLowerCase();
-      return entry.id.toLowerCase() === wanted || entry.label?.toLowerCase() === wanted;
+      return (entry.label ?? entry.id).toLowerCase() === name.toLowerCase();
 }
 
 function insert(code: string, target: Block | undefined, lines: string[]): string {
@@ -714,7 +809,7 @@ export interface FolderRefresh {
 export async function refreshFolder(code: string, nodeId: string, names: string[], base: vscode.Uri, links?: FolderLinks): Promise<FolderRefresh | undefined> {
       code = plainFolderCode(code);
       const entry = locateFolder(code, nodeId);
-      const folder = await realFolder(base, names.flatMap(name => name.split('/')), links);
+      const folder = await realFolder(base, names.flatMap(name => name.split('/')), links, rootIdOf(nodeId));
       if (!entry || !folder) return undefined;
       const eol = code.includes('\r\n') ? '\r\n' : '\n';
       const lines = code.replace(/\r\n/g, '\n').split('\n');
