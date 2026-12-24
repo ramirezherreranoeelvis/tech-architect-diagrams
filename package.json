@@ -2,7 +2,7 @@
   "name": "TechArchitectDiagram",
   "displayName": "TechArchitect Diagrams",
   "description": "Diagramas UML, de arquitectura y entidad-relación escritos como código y editados en un lienzo visual, organizados por proyecto y unidos a tu código.",
-  "version": "0.0.151",
+  "version": "0.0.152",
   "author": "GatomontesRoselll",
   "publisher": "GatomontesRoselll",
   "icon": "media/icon.png",
@@ -426,6 +426,11 @@
       {
         "command": "techArchitect.useCases.open",
         "title": "Abrir caso de uso",
+        "category": "TechArchitect"
+      },
+      {
+        "command": "techArchitect.useCases.openSource",
+        "title": "Ver fuente de verdad",
         "category": "TechArchitect"
       },
       {
@@ -927,6 +932,10 @@
           "when": "false"
         },
         {
+          "command": "techArchitect.useCases.openSource",
+          "when": "false"
+        },
+        {
           "command": "techArchitect.useCases.newFolder",
           "when": "false"
         },
@@ -1178,6 +1187,21 @@
           "group": "2_open@5"
         },
         {
+          "command": "techArchitect.useCases.openSource",
+          "when": "view == techArchitect.projects && viewItem =~ /general-node\\b/",
+          "group": "0_usecase@0"
+        },
+        {
+          "submenu": "techArchitect.menu.newDiagram.single",
+          "when": "view == techArchitect.projects && viewItem =~ /use-case-general|^uc-(folder|node)$/",
+          "group": "0_usecase@0"
+        },
+        {
+          "command": "techArchitect.projects.paste",
+          "when": "view == techArchitect.projects && techArchitect.projects.canPaste && viewItem =~ /use-case-general|^uc-(folder|node)$/",
+          "group": "5_cutcopypaste@3"
+        },
+        {
           "command": "techArchitect.useCases.newFolder",
           "when": "view == techArchitect.projects && viewItem =~ /use-case-general|^uc-folder$/",
           "group": "0_usecase@1"
@@ -1189,7 +1213,7 @@
         },
         {
           "command": "techArchitect.useCases.remove",
-          "when": "view == techArchitect.projects && viewItem =~ /^uc-(folder|link)$/",
+          "when": "view == techArchitect.projects && viewItem =~ /^uc-(folder$|link)/",
           "group": "0_usecase@3"
         },
         {

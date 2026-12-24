@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { GENERAL_KINDS, generalUseCase, isUseCaseKind, useCaseOfLine } from './use-cases';
+import { GENERAL_KINDS, generalUseCase, isUseCaseKind, sourceNodeOf, useCaseOfLine } from './use-cases';
+import { openUseCaseSource } from './use-case-source';
 import { addGanttUseCaseSections, droppedUseCases, findUseCaseDiagram } from './gantt-drop';
 import { addToActivityCode, askActivityDrop, droppedClass } from './activity-drop';
 import * as path from 'node:path';
@@ -627,19 +628,19 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             if (result.skipped.length) void vscode.window.showInformationMessage(`Ya tenía su sección: ${result.skipped.join(', ')}.`);
       }
 
-      /** Un caso de uso general: su carpeta en Proyectos ("Casos de uso"), abierta y seleccionada, y su nodo en el editor. */
-      private async showUseCase(node: vscode.Uri): Promise<void> {
-            await revealInProjects(node, { show: true, focus: false });
-            await openDiagramAt(node);
-      }
-
-      /** Clic con la rueda en una sección vinculada a un caso de uso: solo el caso (su nodo general) o, si es de un diagrama, ese diagrama en él. */
+      /** Clic con la rueda en una sección vinculada a un caso de uso: su fuente de verdad (nunca su instancia de "Nodos") o, si es de un diagrama, ese diagrama en él. */
       private async openUseCase(session: Session, data: unknown): Promise<void> {
             const info = data as { diagram?: unknown; id?: unknown } | undefined;
             if (typeof info?.id !== 'string') return;
             const node = await generalUseCase(info.id, session.document.uri);
             log.info(`Rueda en la sección de ${info.id}${typeof info.diagram === 'string' ? ` (${info.diagram})` : ''}: ${node ? vscode.workspace.asRelativePath(node) : 'sin caso general'}`);
-            if (node) { await this.showUseCase(node); return; }
+            const source = await sourceNodeOf({ id: info.id }, session.document.uri) ?? await sourceNodeOf({ id: info.id, kind: 'usecaseBusiness' }, session.document.uri);
+            if (source) { await openUseCaseSource(source, session.document.uri); return; }
+            if (node) {
+                  const useCase = (await readCode(node)).code.split(/\r?\n/).map(useCaseOfLine).find(item => !!item);
+                  await openUseCaseSource(useCase ?? { id: info.id, label: info.id }, session.document.uri);
+                  return;
+            }
             const diagram = typeof info.diagram === 'string' ? await findUseCaseDiagram(info.diagram, session.document.uri) : undefined;
             if (diagram) { await openDiagramAt(diagram, info.id); return; }
             void vscode.window.showInformationMessage(`No se encontró el caso de uso ${info.id}${typeof info.diagram === 'string' ? ` en ${info.diagram}.use-case.tad` : ' en "Casos de uso" del proyecto'}.`);
@@ -1114,13 +1115,13 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const nodeId = (data as { nodeId?: unknown } | undefined)?.nodeId;
             const { method, member } = (data ?? {}) as { method?: unknown; member?: unknown };
             if (!json || typeof json['code'] !== 'string' || typeof nodeId !== 'string') return;
-            // Un caso de uso (también dentro de un sistema): su caso general, solo él; si aún es del diagrama, se avisa.
+            // Un caso de uso (también dentro de un sistema): su fuente de verdad, no su instancia de "Nodos"; si aún es del diagrama, se avisa.
             const useCase = json['code'].split(/\r?\n/).map(useCaseOfLine).find(item => item?.id === nodeId.split('.').pop());
             // Un actor sin nodo general sigue abriendo su clase, como antes.
-            const node = useCase && await generalUseCase(useCase.id, session.document.uri);
+            const node = useCase && ((await sourceNodeOf(useCase, session.document.uri))?.uri ?? await generalUseCase(useCase.id, session.document.uri));
             if (useCase && (node || isUseCaseKind(useCase.kind))) {
                   log.info(`Rueda en ${useCase.id}: ${node ? vscode.workspace.asRelativePath(node) : 'aún es del diagrama'}`);
-                  if (node) await this.showUseCase(node);
+                  if (node) await openUseCaseSource(useCase, session.document.uri);
                   else void vscode.window.showInformationMessage(`"${useCase.label}" es solo de este diagrama. Guarda el diagrama (o arrástralo a "${GENERAL_KINDS.find(item => item.kind === (useCase.kind ?? 'usecase'))?.title}" en Proyectos) para que sea general y se abra con la rueda.`);
                   return;
             }

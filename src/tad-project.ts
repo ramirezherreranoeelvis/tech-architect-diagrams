@@ -153,19 +153,21 @@ async function projectOrCreate(folder: vscode.Uri): Promise<TadProject | undefin
  * (MySQL, PostgreSQL, SQL Server) crea `<nombre>.sql` en la carpeta real (o usa el que ya hay) y el diagrama
  * queda vinculado a él (`"source"`): muestra lo del .sql y los cambios del lienzo se aplican con "Aplicar cambios".
  */
-/** `parent`: un diagrama del proyecto; el nuevo va dentro de él (en su carpeta `X.<tipo>.diagrams`). */
+/** `parent`: un diagrama del proyecto (o un caso de uso fuente de verdad); el nuevo va dentro de él (en su carpeta `X.<tipo>.diagrams`). */
 export async function createProjectDiagram(folder: vscode.Uri, type: string, parent?: vscode.Uri): Promise<vscode.Uri | undefined> {
       const diagram = NEW_DIAGRAMS.find(item => item.type === type);
       const project = diagram && await projectOrCreate(folder);
       if (!diagram || !project) return undefined;
       const target = parent ? childDiagramsFolder(parent) : mirrorOf(project, folder);
-      const where = parent ? `el diagrama ${path.posix.basename(parent.path).replace(/\.(tad|tadiagram)$/i, '')}` : vscode.workspace.asRelativePath(realOf(target));
+      const inCase = parent && isNodeFile(parent) ? path.posix.basename(parent.path).slice(0, -NODE_SUFFIX.length) : undefined;
+      const where = inCase ? `"${inCase}"` : parent ? `el diagrama ${path.posix.basename(parent.path).replace(/\.(tad|tadiagram)$/i, '')}` : vscode.workspace.asRelativePath(realOf(target));
+      const suggested = inCase ?? diagram.fileName;
       const sql = SQL_TYPES.includes(type);
       const name = await vscode.window.showInputBox({
             title: `Nuevo diagrama del proyecto: ${diagram.title}`,
             prompt: sql ? `Se creará <nombre>.sql en ${where} y el diagrama, vinculado a él, dentro de ${PROJECT_FOLDER}` : `Se creará en ${where} (dentro de ${PROJECT_FOLDER})`,
-            value: diagram.fileName,
-            valueSelection: [0, diagram.fileName.length],
+            value: suggested,
+            valueSelection: [0, suggested.length],
             validateInput: async value => {
                   const clean = value.trim();
                   if (!clean) return 'Escribe un nombre.';
@@ -198,20 +200,33 @@ export const NODE_KINDS: readonly { kind: string; label: string; type: string; c
       { kind: 'abstract class', label: 'Clase abstracta', type: 'class', code: name => `abstract class ${name} {\n}\n` },
       { kind: 'interface', label: 'Interfaz', type: 'class', code: name => `interface ${name} {\n}\n` },
       { kind: 'enum', label: 'Enumeración', type: 'class', code: name => `enum ${name} {\n}\n` },
-      { kind: 'actor', label: 'Actor', type: 'use-case', code: name => `actor ${lowerFirst(name)} as '${name}'\n` },
       { kind: 'component', label: 'Componente', type: 'component', code: name => `component ${lowerFirst(name)} as '${name}'\n` },
 ];
 
+/** Casos de uso y actores (de negocio o no) como nodos: fuentes de verdad, con sus diagramas dentro. */
+export interface CaseNodeKind { kind: string; label: string }
+
 /**
  * "Proyecto diagrama → Nuevo nodo UML": `<Nombre>.uml.tad` en la copia de la carpeta dentro de `.tad`. Es un
- * diagrama de un solo elemento (se abre y edita como tal) y se arrastra desde Proyectos a los diagramas.
+ * diagrama de un solo elemento (se abre y edita como tal) y se arrastra desde Proyectos a los diagramas. Los casos de
+ * uso y actores (`cases`) los crea `createCase` (ver use-case-source.ts), en la carpeta que se le da.
  */
-export async function createUmlNode(folder: vscode.Uri): Promise<vscode.Uri | undefined> {
+export async function createUmlNode(folder: vscode.Uri, cases: readonly CaseNodeKind[], createCase: (kind: string, target: vscode.Uri) => Promise<vscode.Uri | undefined>): Promise<vscode.Uri | undefined> {
       const project = await projectOrCreate(folder);
       if (!project) return undefined;
-      const picked = await vscode.window.showQuickPick(NODE_KINDS.map(item => ({ label: item.label, description: item.kind, item })), { title: 'Nuevo nodo UML', placeHolder: 'Figura del nodo' });
+      type Item = vscode.QuickPickItem & { item?: (typeof NODE_KINDS)[number]; useCase?: string };
+      const items: Item[] = [
+            { label: 'Casos de uso y actores', kind: vscode.QuickPickItemKind.Separator },
+            ...cases.map(item => ({ label: item.label, description: `${item.kind} · fuente de verdad`, useCase: item.kind })),
+            { label: 'Clases y componentes', kind: vscode.QuickPickItemKind.Separator },
+            ...NODE_KINDS.map(item => ({ label: item.label, description: item.kind, item })),
+      ];
+      const picked = await vscode.window.showQuickPick(items, { title: 'Nuevo nodo UML', placeHolder: 'Figura del nodo' });
       if (!picked) return undefined;
       const target = mirrorOf(project, folder);
+      if (picked.useCase) return createCase(picked.useCase, target);
+      const node = picked.item;
+      if (!node) return undefined;
       const name = await vscode.window.showInputBox({
             title: `Nuevo nodo UML: ${picked.label}`,
             prompt: `Se creará en ${vscode.workspace.asRelativePath(realOf(target))} (dentro de ${PROJECT_FOLDER}); arrástralo desde Proyectos a un diagrama`,
@@ -226,7 +241,7 @@ export async function createUmlNode(folder: vscode.Uri): Promise<vscode.Uri | un
       if (name === undefined) return undefined;
       await vscode.workspace.fs.createDirectory(target);
       const uri = vscode.Uri.joinPath(target, `${name.trim()}${NODE_SUFFIX}`);
-      await writeText(uri, `${JSON.stringify({ type: picked.item.type, code: picked.item.code(name.trim()) }, null, 2)}\n`);
+      await writeText(uri, `${JSON.stringify({ type: node.type, code: node.code(name.trim()) }, null, 2)}\n`);
       return uri;
 }
 

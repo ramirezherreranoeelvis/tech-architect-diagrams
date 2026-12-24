@@ -75,6 +75,21 @@ async function follow(oldDiagram: vscode.Uri, diagram: vscode.Uri, moves: readon
       let json: Record<string, unknown>;
       try { json = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
       if (!json || typeof json !== 'object') return;
+      const next = relinkedJson(json, oldDiagram, diagram, moves);
+      if (JSON.stringify(next) === JSON.stringify(json)) return;
+      const document = await vscode.workspace.openTextDocument(diagram);
+      // Recién movido, VS Code puede darlo por modificado con lo mismo que hay en el disco: eso no son cambios sin guardar.
+      const dirty = document.isDirty && document.getText() !== await vscode.workspace.fs.readFile(diagram).then(bytes => new TextDecoder().decode(bytes), () => undefined);
+      await replaceDocument(document, next, () => undefined);
+      if (!dirty) await document.save();
+}
+
+/**
+ * El JSON de un diagrama que estaba en `oldDiagram` escrito para `diagram`: sus rutas (`root`, `source`, `classFiles`,
+ * `linkedDiagrams`) siguen apuntando a lo mismo, o a donde quedó tras `moves`. Sin movimientos sirve para copiar un
+ * diagrama a otra carpeta (ver diagram-instances.ts).
+ */
+export function relinkedJson(json: Record<string, unknown>, oldDiagram: vscode.Uri, diagram: vscode.Uri, moves: readonly Move[] = []): Record<string, unknown> {
       const relink = (entry: string, write: (diagram: vscode.Uri, target: vscode.Uri) => string) => absolute(entry) ? entry : write(diagram, moved(resolveEntry(oldDiagram, entry), moves));
       const next: Record<string, unknown> = { ...json };
       if (typeof json['root'] === 'string' && json['root'].trim()) next['root'] = relink(json['root'].trim(), rootPath);
@@ -92,10 +107,5 @@ async function follow(oldDiagram: vscode.Uri, diagram: vscode.Uri, moves: readon
             const implicit = insideTad(diagram) ? realOf(vscode.Uri.joinPath(diagram, '..')) : undefined;
             if (!implicit || implicit.path.toLowerCase() !== linked.path.toLowerCase()) next['root'] = rootPath(diagram, linked);
       }
-      if (JSON.stringify(next) === JSON.stringify(json)) return;
-      const document = await vscode.workspace.openTextDocument(diagram);
-      // Recién movido, VS Code puede darlo por modificado con lo mismo que hay en el disco: eso no son cambios sin guardar.
-      const dirty = document.isDirty && document.getText() !== await vscode.workspace.fs.readFile(diagram).then(bytes => new TextDecoder().decode(bytes), () => undefined);
-      await replaceDocument(document, next, () => undefined);
-      if (!dirty) await document.save();
+      return next;
 }

@@ -2,13 +2,14 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { rewrite } from './class-file-sync';
 import { parseObject } from './diagram-editor';
-import { generalUseCases, isGeneralUseCase, isSourceNode } from './use-cases';
-import { projectOf } from './tad-project';
+import { GENERAL_KINDS, isGeneralUseCase, isSourceNode, sourceNodes } from './use-cases';
+import { PROJECT_FOLDER, childDiagramsFolder, projectOf } from './tad-project';
 
 /**
- * Lo que tiene cada caso de uso general en Proyectos ("Casos de uso" → el caso, como carpeta): carpetas ficticias y
- * diagramas vinculados, ordenados como quiera el usuario. Nada se mueve en el disco: es una abstracción que vive en el
- * nodo del caso (`"contents"`), con las rutas de los diagramas relativas a la carpeta del proyecto.
+ * Lo que tiene cada caso de uso o actor fuente de verdad en Proyectos (el caso, como carpeta): carpetas ficticias y
+ * diagramas, ordenados como quiera el usuario. El orden vive en el nodo del caso (`"contents"`), con las rutas de los
+ * diagramas relativas a la carpeta del proyecto. Un diagrama creado ahí es del caso (fuente de verdad); uno arrastrado
+ * o pegado es una instancia del suyo (ver diagram-instances.ts). Los dos viven en su carpeta `<id>.uml.diagrams`.
  *
  * ```json
  * "contents": [
@@ -163,10 +164,9 @@ export function registerUseCaseContents(refresh: () => void): vscode.Disposable 
       return vscode.workspace.onDidRenameFiles(async event => {
             let changed = false;
             for (const { oldUri, newUri } of event.files) {
-                  for (const general of await generalUseCases(newUri)) {
-                        if (!isGeneralUseCase(general.uri)) continue;
-                        const from = await linkPath(general.uri, oldUri), to = await linkPath(general.uri, newUri);
-                        if (from && to && await editContents(general.uri, contents => relinked(contents, from, to)).catch(() => false)) changed = true;
+                  for (const source of await sourceNodes(newUri)) {
+                        const from = await linkPath(source.uri, oldUri), to = await linkPath(source.uri, newUri);
+                        if (from && to && await editContents(source.uri, contents => relinked(contents, from, to)).catch(() => false)) changed = true;
                   }
             }
             if (changed) refresh();
@@ -185,16 +185,55 @@ export async function useCaseHostOf(uri: vscode.Uri): Promise<{ node: vscode.Uri
       return entry && { node, folders: entry.folders };
 }
 
-/** La carpeta (de disco) donde viven los diagramas creados en un caso: `.tad/.use-cases/<id>/<carpetas>`. */
-export function ownedFolder(node: vscode.Uri, folders: readonly string[] = []): vscode.Uri {
-      const id = path.posix.basename(node.path).replace(/\.uml\.tad$/i, '');
-      return vscode.Uri.joinPath(node, '..', id, ...folders.map(name => name.replace(/[\\/:*?"<>|]/g, '_')));
+/** La carpeta de antes (`<id>/`, junto al nodo); los generales siguen usándola. Lo que ya hay ahí sigue siendo del caso. */
+export const plainFolder = (node: vscode.Uri): vscode.Uri => vscode.Uri.joinPath(node, '..', path.posix.basename(node.path).replace(/\.uml\.tad$/i, ''));
+
+/**
+ * La carpeta (de disco) donde viven los diagramas de un caso: `<id>.uml.diagrams`, junto a su nodo, como los diagramas de
+ * dentro de otro diagrama (no se ve en Proyectos y sigue al nodo al moverlo o renombrarlo).
+ */
+export function ownedFolder(node: vscode.Uri): vscode.Uri {
+      return isGeneralUseCase(node) ? plainFolder(node) : childDiagramsFolder(node);
 }
 
-/** Si el diagrama del vínculo vive en el caso (se creó ahí: el caso es su dueño). */
+/** Si el diagrama vive en el caso: en su carpeta (o en la de antes), o en las carpetas ocultas de "Nodos", que solo se ven desde él. */
 export async function ownsLink(node: vscode.Uri, diagram: string): Promise<boolean> {
-      const own = await linkPath(node, ownedFolder(node));
-      return !!own && diagram.startsWith(`${own}/`);
+      if (GENERAL_KINDS.some(kind => `/${diagram}`.includes(`/${PROJECT_FOLDER}/${kind.folder}/`))) return true;
+      for (const folder of [ownedFolder(node), plainFolder(node)]) {
+            const own = await linkPath(node, folder);
+            if (own && diagram.startsWith(`${own}/`)) return true;
+      }
+      return false;
+}
+
+/** Los diagramas de un caso (sus rutas), estén en la carpeta que estén. */
+export function linksIn(contents: readonly ContentItem[]): string[] {
+      return contents.flatMap(item => isFolderItem(item) ? linksIn(item.items) : [item.diagram]);
+}
+
+/** La carpeta (ficticia) del caso donde está el diagrama `link`, o undefined si no lo tiene. */
+function foldersOf(contents: readonly ContentItem[], link: string, at: string[] = []): string[] | undefined {
+      if (contents.some(item => !isFolderItem(item) && item.diagram === link)) return at;
+      for (const item of contents) {
+            const found = isFolderItem(item) ? foldersOf(item.items, link, [...at, item.folder]) : undefined;
+            if (found) return found;
+      }
+      return undefined;
+}
+
+/** El lugar en Proyectos de un diagrama que vive en un caso de uso o actor (dentro de él), si es de alguno. */
+export async function placeInCase(diagram: vscode.Uri): Promise<vscode.Uri | undefined> {
+      const folder = path.posix.dirname(diagram.path);
+      const hidden = GENERAL_KINDS.some(kind => folder.includes(`/${PROJECT_FOLDER}/${kind.folder}/`));
+      const nodes = hidden ? (await sourceNodes(diagram)).map(item => item.uri)
+            : [diagram.with({ path: `${folder.replace(/\.uml\.diagrams$/i, '')}.uml.tad`, fragment: '' })];
+      for (const node of nodes) {
+            if (!await isSourceNode(node)) continue;
+            const link = await linkPath(node, diagram);
+            const folders = link && foldersOf(await readContents(node), link);
+            if (link && folders) return entryUri({ node, folders, diagram: link });
+      }
+      return undefined;
 }
 
 /** Los diagramas de una entrada (un vínculo, o todos los de una carpeta) que viven en el caso. */

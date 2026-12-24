@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { generalUseCase, isGeneralUseCase, isUseCaseKind, useCasesOfItem, type UseCase } from './use-cases';
+import { generalUseCase, isGeneralUseCase, isSourceNode, isUseCaseKind, useCasesOfItem, type UseCase } from './use-cases';
 
 /**
  * Gantt: una sección puede (opcionalmente) estar vinculada a un caso de uso:
@@ -29,7 +29,7 @@ const linkOf = (item: { diagram?: string; id: string }) => item.diagram ? `${ite
  */
 export async function droppedUseCases(uri: vscode.Uri): Promise<DroppedUseCase[]> {
       const cases = (await useCasesOfItem(uri)).filter(item => isUseCaseKind(item.kind));
-      if (isGeneralUseCase(uri.with({ fragment: '' }))) return cases;
+      if (isGeneralUseCase(uri.with({ fragment: '' })) || await isSourceNode(uri.with({ fragment: '' }))) return cases;
       const diagram = useCaseDiagramName(uri);
       const result: DroppedUseCase[] = [];
       // Del diagrama, salvo que ya esté vinculado a uno general (mismo id): subir es arrastrarlo a "Casos de uso".

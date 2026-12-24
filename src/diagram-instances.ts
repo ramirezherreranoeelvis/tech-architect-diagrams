@@ -1,11 +1,13 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { log, parseObject, replaceDocument } from './diagram-editor';
+import { relinkedJson } from './link-follow';
 import { childDiagramsFolder, insideTad, isProjectDiagram, mirrorOf, projectOf, realOf } from './tad-project';
 
 /**
  * Instancias de un diagrama: Ctrl+C / Ctrl+V en Proyectos copia un diagrama como **instancia** de él, que queda
- * como **fuente de verdad**. Son un espejo exacto: código, estilos y todo lo demás se copian en ambos sentidos.
+ * como **fuente de verdad**. Son un espejo exacto: código, estilos y todo lo demás se copian en ambos sentidos (sus rutas,
+ * escritas para la carpeta de cada uno). Arrastrar un diagrama a un caso de uso también crea ahí una instancia.
  *
  * La instancia lleva `"instanceOf": "<ruta desde su carpeta del espacio de trabajo>"`; la fuente de verdad no lleva
  * nada (sus instancias se encuentran por esa clave). "Convertir en fuente de verdad" intercambia los papeles; al
@@ -68,13 +70,16 @@ async function note(uri: vscode.Uri): Promise<void> {
 }
 
 async function rebuild(): Promise<void> {
-      index.clear();
+      // Se cambia de una vez al final: mientras se lee, el índice de antes sigue valiendo.
+      const found = new Map<string, vscode.Uri>();
       for (const uri of await vscode.workspace.findFiles('**/*.{tad,tadiagram}', EXCLUDE, 10000)) {
             const text = await readText(uri);
             if (!text?.includes(`"${INSTANCE_KEY}"`)) continue;
             const stored = parseObject(text)?.[INSTANCE_KEY];
-            if (typeof stored === 'string') index.set(key(uri), resolve(uri, stored));
+            if (typeof stored === 'string') found.set(key(uri), resolve(uri, stored));
       }
+      index.clear();
+      found.forEach((source, instance) => index.set(instance, source));
       changed.fire();
 }
 
@@ -98,20 +103,22 @@ export async function mirror(from: vscode.Uri): Promise<void> {
       const family = [source, ...instancesOf(source)].filter(uri => key(uri) !== key(from));
       if (!family.length) return;
       const content = withoutKey(value);
-      const wanted = JSON.stringify(content);
       for (const member of family) {
             const current = parseObject(await readText(member) ?? '');
             if (!current) continue;
+            const own = relinkedJson(content, from, member);
+            const wanted = JSON.stringify(own);
             if (JSON.stringify(withoutKey(current)) === wanted) continue;
-            const next = typeof current[INSTANCE_KEY] === 'string' ? { ...content, [INSTANCE_KEY]: current[INSTANCE_KEY] } : content;
+            const next = typeof current[INSTANCE_KEY] === 'string' ? { ...own, [INSTANCE_KEY]: current[INSTANCE_KEY] } : own;
             log.info(`Instancias: ${vscode.workspace.asRelativePath(from)} → ${vscode.workspace.asRelativePath(member)}`);
             echoes.set(key(member), wanted);
             await writeJson(member, next);
       }
 }
 
-/** Nombre libre para la copia: `x.sequence.tad` → `x copia.sequence.tad`, `x copia 2.sequence.tad`… */
-async function freeName(folder: vscode.Uri, name: string): Promise<vscode.Uri> {
+/** Nombre libre para la copia: `x.sequence.tad` → `x copia.sequence.tad`, `x copia 2.sequence.tad`… (con `keep`, el mismo si está libre). */
+export async function freeName(folder: vscode.Uri, name: string, keep = false): Promise<vscode.Uri> {
+      if (keep && !await vscode.workspace.fs.stat(vscode.Uri.joinPath(folder, name)).then(() => true, () => false)) return vscode.Uri.joinPath(folder, name);
       const match = /^(.*?)((?:\.[\w-]+)?\.(?:tad|tadiagram))$/i.exec(name);
       const [base, suffix] = match ? [match[1], match[2]] : [name, ''];
       for (let n = 1; ; n++) {
@@ -133,18 +140,21 @@ async function pasteFolder(target: vscode.Uri, copied: vscode.Uri): Promise<vsco
       return project ? mirrorOf(project, folder) : folder;
 }
 
-/** Pega los diagramas copiados como instancias (de su fuente de verdad, si ya eran instancias). Devuelve las nuevas. */
-export async function pasteInstances(copied: readonly vscode.Uri[], target: vscode.Uri): Promise<vscode.Uri[]> {
+/**
+ * Pega los diagramas copiados como instancias (de su fuente de verdad, si ya eran instancias). Devuelve las nuevas. Con
+ * `into`, en esa carpeta (la de un caso de uso) y con su mismo nombre si está libre.
+ */
+export async function pasteInstances(copied: readonly vscode.Uri[], target: vscode.Uri, into?: vscode.Uri): Promise<vscode.Uri[]> {
       const created: vscode.Uri[] = [];
       for (const item of copied) {
             const text = await readText(item);
             const value = text === undefined ? undefined : parseObject(text);
             if (!value) continue;
             const source = sourceOf(item) ?? item;
-            const folder = await pasteFolder(target, item);
+            const folder = into ?? await pasteFolder(target, item);
             await vscode.workspace.fs.createDirectory(folder);
-            const uri = await freeName(folder, path.posix.basename(item.path));
-            await writeJson(uri, { ...withoutKey(value), [INSTANCE_KEY]: storedPath(uri, source) });
+            const uri = await freeName(folder, path.posix.basename(item.path), !!into);
+            await writeJson(uri, { ...relinkedJson(withoutKey(value), item, uri), [INSTANCE_KEY]: storedPath(uri, source) });
             index.set(key(uri), source);
             created.push(uri);
             log.info(`Instancias: ${vscode.workspace.asRelativePath(uri)} es instancia de ${vscode.workspace.asRelativePath(source)}`);
@@ -194,6 +204,7 @@ export async function diagramsDeleted(uri: vscode.Uri): Promise<void> {
 
 export function registerDiagramInstances(): vscode.Disposable {
       void rebuild().catch(error => log.warn(`Instancias: ${error}`));
+      let renames: Promise<unknown> = Promise.resolve();
       const timers = new Map<string, ReturnType<typeof setTimeout>>();
       const later = (uri: vscode.Uri) => {
             if (!isDiagramFile(uri)) return;
@@ -225,7 +236,8 @@ export function registerDiagramInstances(): vscode.Disposable {
                         if (open?.isDirty && open !== document) void open.save();
                   }
             }),
-            vscode.workspace.onDidRenameFiles(async event => {
+            // Uno detrás de otro: mover un diagrama o un caso mueve también su carpeta, con su propio aviso.
+            vscode.workspace.onDidRenameFiles(event => { renames = renames.then(async () => {
                   for (const { oldUri, newUri } of event.files) {
                         // Las instancias de lo movido apuntan a su nuevo lugar (también si se movió su carpeta).
                         for (const [instance, source] of [...index.entries()]) {
@@ -237,7 +249,7 @@ export function registerDiagramInstances(): vscode.Disposable {
                         }
                   }
                   await rebuild();
-            }),
+            }).catch(error => log.warn(`Instancias: ${error}`)); }),
             vscode.workspace.onDidDeleteFiles(async event => { for (const uri of event.files) await diagramsDeleted(uri); }),
       );
 }

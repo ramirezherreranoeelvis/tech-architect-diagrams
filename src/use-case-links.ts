@@ -3,7 +3,8 @@ import { editContents, linkPath, ownedFolder, relinked } from './use-case-conten
 import { editStyles, rewrite } from './class-file-sync';
 import { log, parseObject } from './diagram-editor';
 import { useCaseDiagramName } from './gantt-drop';
-import { GENERAL_KINDS, generalUseCase, generalUseCaseId, generalUseCases, promoteUseCase, removeUseCaseFromCode, renameUseCaseId, setUseCaseLabel, useCaseOfLine } from './use-cases';
+import { GENERAL_KINDS, generalUseCase, generalUseCaseId, generalUseCases, promoteUseCase, removeUseCaseFromCode, renameUseCaseId, setUseCaseLabel, sourceNodes, useCaseOfLine, type UseCase } from './use-cases';
+import { PROJECT_FOLDER, insideTad, isNodeFile, readCode } from './tad-project';
 import * as path from 'node:path';
 
 /**
@@ -11,6 +12,8 @@ import * as path from 'node:path';
  * - caso general (`.tad/.use-cases/<id>.uml.tad`, `@usecase acceso`): cambiar su nombre (en su nodo o en cualquier
  *   diagrama que lo tenga) lo cambia en todos lados; borrarlo de un diagrama solo lo quita de ese diagrama; borrar su
  *   nodo pregunta si quitarlo también de los diagramas y Gantt; renombrar el nodo cambia su id en todos lados;
+ * - su fuente de verdad (el nodo de una carpeta del usuario): cambiar su nombre lo cambia en todos lados, y al revés;
+ * - todo caso de uso o actor del proyecto (de un diagrama o fuente de verdad) tiene solo su instancia en "Nodos";
  * - caso de un diagrama (`@usecase casos-de-uso.acceso`): su nombre se sigue; si se borra, se pregunta por la sección.
  */
 
@@ -120,7 +123,7 @@ async function editAll(items: readonly { uri: vscode.Uri }[], edit: (code: strin
 /** El caso general `id` se llama `label`: su nodo, los diagramas que lo tienen y las secciones vinculadas. */
 async function propagateLabel(id: string, label: string, near: vscode.Uri, except: vscode.Uri): Promise<void> {
       const node = await generalUseCase(id, near);
-      const nodes = node ? [{ uri: node }] : [];
+      const nodes = [...(node ? [{ uri: node }] : []), ...(await sourceNodes(near)).filter(item => item.id === id)];
       const count = await editAll(nodes, code => setUseCaseLabel(code, id, label), except)
             + await editAll(await diagramsWith(id, near), code => setUseCaseLabel(code, id, label), except)
             + await editAll(await linkedGantts({}, near), code => relinkSections(code, {}, { labels: new Map([[id, label]]) }), except);
@@ -190,10 +193,55 @@ export async function useCaseFileDeleted(uri: vscode.Uri, cases: ReadonlyMap<str
 /** Ids que no se suben a general al guardar: su nodo se borró, o se cerró la pregunta de vincular. */
 const declined = new Set<string>();
 
+/**
+ * Todo caso de uso y actor de los proyectos (de sus diagramas de casos de uso y de los nodos fuente de verdad) tiene su
+ * instancia en "Nodos": se crean las que falten, también las de archivos creados fuera del editor. Uno con el mismo
+ * nombre que otro general no se crea aquí: al guardar su diagrama se pregunta si es el mismo.
+ */
+async function syncNodes(): Promise<void> {
+      const files = await vscode.workspace.findFiles(`**/${PROJECT_FOLDER}/**/*.{use-case,uml}.tad`, EXCLUDE, 5000);
+      // Por proyecto (la carpeta de su `.tad`); no los de carpetas ocultas (copias de trabajo de otras herramientas).
+      const projects = new Map<string, vscode.Uri[]>();
+      for (const uri of files) {
+            const root = uri.path.slice(0, uri.path.lastIndexOf(`/${PROJECT_FOLDER}/`));
+            const inside = vscode.workspace.asRelativePath(uri.with({ path: root }), false);
+            if (generalUseCaseId(uri) || /(?:^|\/)\.[^./]/.test(inside)) continue;
+            projects.set(root, [...projects.get(root) ?? [], uri]);
+      }
+      let added = 0;
+      for (const uris of projects.values()) {
+            const found = new Map<string, UseCase>();
+            for (const uri of uris) {
+                  const lines = (await readCode(uri)).code.split(/\r?\n/).filter(line => line.trim());
+                  // De un nodo, solo su elemento (el de una clase no es un caso); de un diagrama, todos.
+                  for (const line of isNodeFile(uri) ? lines.slice(0, 1) : lines) {
+                        const useCase = useCaseOfLine(line);
+                        if (useCase && !found.has(useCase.id)) found.set(useCase.id, useCase);
+                  }
+            }
+            if (!found.size) continue;
+            const generals = await generalUseCases(uris[0]);
+            const same = (a: UseCase, b: UseCase) => (a.kind ?? 'usecase') === (b.kind ?? 'usecase') && a.label.trim().toLowerCase() === b.label.trim().toLowerCase();
+            for (const useCase of found.values()) {
+                  if (declined.has(useCase.id) || generals.some(general => general.id === useCase.id || same(general, useCase))) continue;
+                  if (!await promoteUseCase(useCase, uris[0])) continue;
+                  generals.push({ ...useCase, uri: uris[0] });
+                  added++;
+            }
+      }
+      if (added) log.info(`Casos de uso: ${added} instancia(s) nuevas en "Nodos"`);
+}
+
 export function registerUseCaseLinks(): vscode.Disposable {
       const known = new Map<string, Map<string, string>>();
       const timers = new Map<string, ReturnType<typeof setTimeout>>();
-      const watched = (uri: vscode.Uri) => !!useCaseDiagramName(uri) || !!generalUseCaseId(uri);
+      // Un nodo suelto que no es general puede ser la fuente de verdad de un caso o actor (si no, no tiene casos).
+      const isSource = (uri: vscode.Uri) => isNodeFile(uri) && insideTad(uri) && !generalUseCaseId(uri);
+      const watched = (uri: vscode.Uri) => !!useCaseDiagramName(uri) || !!generalUseCaseId(uri) || isSource(uri);
+      let syncing: ReturnType<typeof setTimeout> | undefined;
+      const syncSoon = (delay = 1500) => { clearTimeout(syncing); syncing = setTimeout(() => void syncNodes().catch(error => log.warn(`Casos de uso: ${error}`)), delay); };
+      const watcher = vscode.workspace.createFileSystemWatcher(`**/${PROJECT_FOLDER}/**/*.{use-case,uml}.tad`, false, false, true);
+      syncSoon(3000);
       /** La clase (caso de uso, de negocio, actor…) de cada id del diagrama. */
       const kindsIn = (document: vscode.TextDocument) => {
             const code = parseObject(document.getText())?.['code'];
@@ -256,6 +304,11 @@ export function registerUseCaseLinks(): vscode.Disposable {
                   if (label !== undefined && label !== before.get(general)) await propagateLabel(general, label, document.uri, document.uri);
                   return;
             }
+            // Su fuente de verdad: lo mismo.
+            if (isSource(document.uri)) {
+                  for (const [id, label] of after) if (before.has(id) && before.get(id) !== label) await propagateLabel(id, label, document.uri, document.uri);
+                  return;
+            }
             const diagram = useCaseDiagramName(document.uri);
             if (!diagram) return;
             const labels = new Map<string, string>(), ids = new Map<string, string>(), removed = new Set<string>();
@@ -274,6 +327,10 @@ export function registerUseCaseLinks(): vscode.Disposable {
       };
 
       return vscode.Disposable.from(
+            watcher,
+            watcher.onDidCreate(() => syncSoon()),
+            watcher.onDidChange(() => syncSoon()),
+            { dispose: () => clearTimeout(syncing) },
             vscode.workspace.onDidOpenTextDocument(remember),
             vscode.workspace.onDidSaveTextDocument(document => void created(document).catch(error => log.warn(`Casos de uso: ${error}`))),
             vscode.workspace.onDidChangeTextDocument(event => {
@@ -292,7 +349,7 @@ export function registerUseCaseLinks(): vscode.Disposable {
                         const oldId = generalUseCaseId(oldUri), newId = generalUseCaseId(newUri);
                         if (!oldId || !newId || oldId === newId) continue;
                         await renameIdIn(newUri, oldId, newId);
-                        for (const item of await diagramsWith(oldId, newUri)) await renameIdIn(item.uri, oldId, newId);
+                        for (const item of [...await diagramsWith(oldId, newUri), ...(await sourceNodes(newUri)).filter(source => source.id === oldId)]) await renameIdIn(item.uri, oldId, newId);
                         await editAll(await linkedGantts({}, newUri), code => relinkSections(code, {}, { ids: new Map([[oldId, newId]]) }));
                         // Los diagramas que viven en el caso: su carpeta pasa al nuevo id, y sus vínculos con ella.
                         const fromFolder = ownedFolder(oldUri), toFolder = ownedFolder(newUri);

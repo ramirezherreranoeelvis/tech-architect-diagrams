@@ -52,6 +52,35 @@ export async function isSourceNode(uri: vscode.Uri): Promise<boolean> {
       return SOURCE_NODE_KEYWORDS.has(diagramElements(code)[0]?.keyword ?? '');
 }
 
+/** Un caso de uso o actor fuente de verdad del proyecto: su elemento y su nodo. */
+export type SourceNode = UseCase & { uri: vscode.Uri };
+
+/** Los casos de uso y actores fuente de verdad del proyecto de `near` (los de las carpetas del usuario, no los de "Nodos"). */
+export async function sourceNodes(near: vscode.Uri): Promise<SourceNode[]> {
+      const project = await projectOf(near);
+      if (!project) return [];
+      const files = await vscode.workspace.findFiles(new vscode.RelativePattern(project.tad, `**/*${NODE_SUFFIX}`), null, 5000);
+      const found = await Promise.all(files.map(async uri => {
+            if (isGeneralUseCase(uri)) return undefined;
+            const useCase = (await readCode(uri)).code.split(/\r?\n/).filter(line => line.trim()).slice(0, 1).map(useCaseOfLine)[0];
+            return useCase ? { ...useCase, uri } : undefined;
+      }));
+      return found.filter((item): item is SourceNode => !!item);
+}
+
+/** La fuente de verdad del caso de uso o actor `id` (el mismo id, y la misma clase si se da), si la tiene. */
+export async function sourceNodeOf(useCase: Pick<UseCase, 'id' | 'kind'>, near: vscode.Uri): Promise<SourceNode | undefined> {
+      const same = (kind?: GeneralKind) => (kind ?? 'usecase') === (useCase.kind ?? 'usecase');
+      return (await sourceNodes(near)).find(item => item.id === useCase.id && same(item.kind));
+}
+
+/** `Pagar con tarjeta` → `pagarConTarjeta`: el id de un caso de uso o actor nuevo, por su nombre. */
+export function useCaseIdFor(label: string): string {
+      const words = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+      const id = words.map((word, index) => index ? word.charAt(0).toUpperCase() + word.slice(1) : word === word.toUpperCase() ? word.toLowerCase() : word.charAt(0).toLowerCase() + word.slice(1)).join('');
+      return /^[A-Za-z]/.test(id) ? id : `caso${id}`;
+}
+
 /** `kind` falta en los casos de uso (los de siempre). */
 export interface UseCase { id: string; label: string; kind?: GeneralKind }
 
@@ -135,13 +164,15 @@ export function useCasesInElement(code: string, fragment: string): UseCase[] {
 export async function useCasesOfItem(uri: vscode.Uri): Promise<UseCase[]> {
       const file = uri.with({ fragment: '' });
       const isUseCaseDiagram = /\.use-case\.tad$/i.test(file.path);
-      if (!isGeneralUseCase(file) && !(isUseCaseDiagram && uri.fragment)) return [];
+      // Un nodo: uno general o una fuente de verdad (el caso o actor de una carpeta del usuario).
+      const isNode = isGeneralUseCase(file) || await isSourceNode(file);
+      if (!isNode && !(isUseCaseDiagram && uri.fragment)) return [];
       const open = vscode.workspace.textDocuments.find(document => document.uri.toString() === file.toString());
       const text = open?.getText() ?? new TextDecoder().decode(await vscode.workspace.fs.readFile(file));
       let code: unknown;
       try { code = (JSON.parse(text) as Record<string, unknown>)['code']; } catch { return []; }
       if (typeof code !== 'string') return [];
-      if (isGeneralUseCase(file)) return code.split(/\r?\n/).map(useCaseOfLine).filter((item): item is UseCase => !!item).slice(0, 1);
+      if (isNode) return code.split(/\r?\n/).map(useCaseOfLine).filter((item): item is UseCase => !!item).slice(0, 1);
       return useCasesInElement(code, uri.fragment);
 }
 

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { log } from './diagram-editor';
 import { diagramsDeleted } from './diagram-instances';
-import { ownedFolder } from './use-case-contents';
+import { linkedDiagram, linksIn, ownedFolder, ownsLink, readContents } from './use-case-contents';
 import { isGeneralUseCase, isSourceNode, isUseCasesFolder } from './use-cases';
 import { useCaseFileDeleted, useCasesOf } from './use-case-links';
 import { askRemoveFromDiagrams, classOfFile } from './class-file-sync';
@@ -48,12 +48,21 @@ async function deleteDiagram(diagram: vscode.Uri): Promise<void> {
             await trash(diagram);
             if (answer === remove) await trash(sql);
       } else {
-            const owned = isGeneralUseCase(diagram) || await isSourceNode(diagram) ? ownedFolder(diagram) : undefined;
-            const ownedCount = owned ? (await vscode.workspace.findFiles(new vscode.RelativePattern(owned, '**/*.{tad,tadiagram}'))).length : 0;
+            const source = await isSourceNode(diagram);
+            const owned = isGeneralUseCase(diagram) || source ? ownedFolder(diagram) : undefined;
+            const inside = owned ? await vscode.workspace.findFiles(new vscode.RelativePattern(owned, '**/*.{tad,tadiagram}')) : [];
+            // Los suyos que están en otra carpeta (la de antes, o una oculta de "Nodos"): solo esos archivos.
+            const apart: vscode.Uri[] = [];
+            for (const link of source ? linksIn(await readContents(diagram)) : []) {
+                  const file = await ownsLink(diagram, link) ? await linkedDiagram(diagram, link) : undefined;
+                  if (file && !file.path.toLowerCase().startsWith(`${owned!.path.toLowerCase()}/`) && await vscode.workspace.fs.stat(file).then(() => true, () => false)) apart.push(file);
+            }
+            const ownedCount = inside.length + apart.length;
             const answer = await vscode.window.showWarningMessage(`¿Eliminar ${name}?`, { modal: true, detail: ownedCount ? `Se moverá a la papelera, con ${ownedCount === 1 ? 'el diagrama que vive' : `los ${ownedCount} diagramas que viven`} en este caso de uso.` : 'Se moverá a la papelera.' }, 'Eliminar');
             if (answer !== 'Eliminar') return;
             await trash(diagram);
             if (owned && await vscode.workspace.fs.stat(owned).then(() => true, () => false)) await trash(owned, true);
+            for (const file of apart) await trashDiagram(file);
       }
       await pruneEmptyMirror(vscode.Uri.joinPath(diagram, '..'));
       if (cases) await useCaseFileDeleted(diagram, cases);
