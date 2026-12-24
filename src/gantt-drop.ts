@@ -32,7 +32,7 @@ export async function droppedUseCases(uri: vscode.Uri): Promise<DroppedUseCase[]
       if (isGeneralUseCase(uri.with({ fragment: '' })) || await isSourceNode(uri.with({ fragment: '' }))) return cases;
       const diagram = useCaseDiagramName(uri);
       const result: DroppedUseCase[] = [];
-      // Del diagrama, salvo que ya esté vinculado a uno general (mismo id): subir es arrastrarlo a "Casos de uso".
+      // Del diagrama, salvo que ya esté vinculado a uno general (mismo id).
       for (const item of cases) result.push(await generalUseCase(item.id, uri.with({ fragment: '' })) ? item : { ...item, diagram });
       return result;
 }

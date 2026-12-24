@@ -6,6 +6,8 @@ import { pickLanguages } from './class-languages';
 import { readCodeFile } from './code-files';
 import { readsMembers } from './source-config';
 import { classFilesFor } from './class-paths';
+import { withoutCaseFolders } from './case-folder';
+import { readNode } from './project-nodes';
 
 /** Diagramas cuyo código es SQL: en un proyecto, el .sql se crea en la carpeta real y el diagrama queda vinculado. */
 export const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
@@ -22,6 +24,7 @@ export const SQL_TYPES = ['er-mysql', 'er-postgresql', 'er-sqlserver'];
  *     mi-app.tad                       ← el proyecto: { "name": "mi-app", "version": 1 }
  *     src/modelo/clases.class.tad      ← un diagrama del proyecto (creado sobre src/modelo)
  *     src/modelo/Usuario.uml.tad       ← un nodo suelto UML, para arrastrarlo a los diagramas
+ *     src/pagar/pagar.uml.tad          ← un caso de uso con diagramas: su carpeta (ver case-folder.ts)
  * ```
  *
  * Puede haber otro `.tad` dentro (p. ej. `mi-app/backend/.tad`): un diagrama del proyecto se crea en el
@@ -57,7 +60,8 @@ export function realOf(uri: vscode.Uri): vscode.Uri {
       const parts = uri.path.split('/');
       const index = parts.lastIndexOf(PROJECT_FOLDER);
       // Los diagramas de dentro de otro (`X.sequence.diagrams/…`) están sobre la misma carpeta real que él.
-      return index < 0 ? uri : uri.with({ path: [...parts.slice(0, index), ...parts.slice(index + 1).filter(part => !CHILD_FOLDER.test(part))].join('/') || '/' });
+      // (Y la carpeta de un caso de uso no es una carpeta del proyecto: el caso y lo suyo están sobre la que la contiene.)
+      return index < 0 ? uri : uri.with({ path: [...parts.slice(0, index), ...withoutCaseFolders(uri, index).filter(part => !CHILD_FOLDER.test(part))].join('/') || '/' });
 }
 
 /** Si es un diagrama del proyecto (en `.tad`, no un nodo suelto): puede tener diagramas dentro. */
@@ -153,14 +157,17 @@ async function projectOrCreate(folder: vscode.Uri): Promise<TadProject | undefin
  * (MySQL, PostgreSQL, SQL Server) crea `<nombre>.sql` en la carpeta real (o usa el que ya hay) y el diagrama
  * queda vinculado a él (`"source"`): muestra lo del .sql y los cambios del lienzo se aplican con "Aplicar cambios".
  */
-/** `parent`: un diagrama del proyecto (o un caso de uso fuente de verdad); el nuevo va dentro de él (en su carpeta `X.<tipo>.diagrams`). */
-export async function createProjectDiagram(folder: vscode.Uri, type: string, parent?: vscode.Uri): Promise<vscode.Uri | undefined> {
+/**
+ * `parent`: un diagrama del proyecto; el nuevo va dentro de él (en su carpeta `X.<tipo>.diagrams`). `owner`: un caso de
+ * uso o actor; `current` es la carpeta de sus diagramas (si ya tiene) y `enter` se la da cuando ya hay nombre.
+ */
+export async function createProjectDiagram(folder: vscode.Uri, type: string, parent?: vscode.Uri, owner?: { name: string; current?: vscode.Uri; enter: () => Promise<vscode.Uri | undefined> }): Promise<vscode.Uri | undefined> {
       const diagram = NEW_DIAGRAMS.find(item => item.type === type);
       const project = diagram && await projectOrCreate(folder);
       if (!diagram || !project) return undefined;
-      const target = parent ? childDiagramsFolder(parent) : mirrorOf(project, folder);
-      const inCase = parent && isNodeFile(parent) ? path.posix.basename(parent.path).slice(0, -NODE_SUFFIX.length) : undefined;
-      const where = inCase ? `"${inCase}"` : parent ? `el diagrama ${path.posix.basename(parent.path).replace(/\.(tad|tadiagram)$/i, '')}` : vscode.workspace.asRelativePath(realOf(target));
+      let target = owner ? owner.current : parent ? childDiagramsFolder(parent) : mirrorOf(project, folder);
+      const inCase = owner?.name;
+      const where = inCase ? `"${inCase}"` : parent ? `el diagrama ${path.posix.basename(parent.path).replace(/\.(tad|tadiagram)$/i, '')}` : vscode.workspace.asRelativePath(realOf(target!));
       const suggested = inCase ?? diagram.fileName;
       const sql = SQL_TYPES.includes(type);
       const name = await vscode.window.showInputBox({
@@ -172,12 +179,14 @@ export async function createProjectDiagram(folder: vscode.Uri, type: string, par
                   const clean = value.trim();
                   if (!clean) return 'Escribe un nombre.';
                   if (/[\\/:*?"<>|.]/.test(clean)) return 'El nombre no puede tener \\ / : * ? " < > | ni puntos.';
-                  return await exists(vscode.Uri.joinPath(target, `${clean}.${type}${DIAGRAM_EXTENSION}`)) ? `Ya existe ${clean}.` : undefined;
+                  return target && await exists(vscode.Uri.joinPath(target, `${clean}.${type}${DIAGRAM_EXTENSION}`)) ? `Ya existe ${clean}.` : undefined;
             },
       });
       if (name === undefined) return undefined;
       const languages = type === 'class' ? await pickLanguages(['java'], 'Lenguajes del diagrama de clases (para crear sus clases)') : undefined;
       if (type === 'class' && !languages) return undefined;
+      target = owner ? await owner.enter() : target;
+      if (!target) return undefined;
       const uri = vscode.Uri.joinPath(target, `${name.trim()}.${type}${DIAGRAM_EXTENSION}`);
       // Vacío: en un proyecto diagrama lo que se ve sale de lo que se agrega o sincroniza, no de un ejemplo.
       const file: Record<string, unknown> = { code: '' };
@@ -279,6 +288,9 @@ export async function createNodesFromCode(file: vscode.Uri): Promise<{ created: 
 
 /** Código de un diagrama o nodo `.tad` (su `"code"`); vacío si no se puede leer. */
 export async function readCode(uri: vscode.Uri): Promise<{ type?: string; code: string }> {
+      // Un nodo de "Nodos" no es un archivo: se arma en memoria.
+      const node = await readNode(uri);
+      if (node) return node;
       try {
             const value = JSON.parse(new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))) as Record<string, unknown>;
             return { type: typeof value['type'] === 'string' ? value['type'] : undefined, code: typeof value['code'] === 'string' ? value['code'] : '' };

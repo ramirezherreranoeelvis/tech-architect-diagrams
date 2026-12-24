@@ -1,36 +1,17 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import { GENERAL_KINDS, NODES_GROUP, inLegacyNodes, nodeCode, nodeOfUri, nodeUri, nodesOf, useCaseOfLine, type GeneralKind, type NodeEntry, type UseCase } from './project-nodes';
 import { NODE_SUFFIX, PROJECT_FOLDER, diagramElements, isNodeFile, projectOf, readCode, type TadProject } from './tad-project';
 
 /**
- * Casos de uso generales del proyecto: los que se usan en más de un lugar dejan de ser de un diagrama y "suben" a
- * nodos sueltos `<id>.uml.tad` en `.tad/.use-cases/`. En Proyectos se ven en la carpeta "Casos de uso" del proyecto
- * (una abstracción: no se borra; sus casos sí). Un caso general se identifica por su id: es el mismo caso en todos los
- * diagramas de casos de uso que lo tienen, y en las secciones de Gantt vinculadas (`@usecase acceso`).
+ * Casos de uso y actores generales del proyecto (sus "Nodos"): se identifican por su id, el mismo en todos los diagramas
+ * de casos de uso que lo tienen y en las secciones de Gantt vinculadas (`@usecase acceso`). No son archivos: se juntan en
+ * memoria de los diagramas y de las fuentes de verdad, cuando hacen falta (ver project-nodes.ts).
  */
-export const USE_CASES_FOLDER = '.use-cases';
-
-/**
- * Lo que sube a general, cada uno en su carpeta del proyecto: casos de uso, casos de uso de negocio
- * (`usecaseBusiness`), actores y actores de negocio (`actorBusiness`).
- */
-export type GeneralKind = 'usecase' | 'usecaseBusiness' | 'actor' | 'actorBusiness';
-export const GENERAL_KINDS: readonly { kind: GeneralKind; folder: string; title: string; one: string; icon: string }[] = [
-      { kind: 'usecase', folder: USE_CASES_FOLDER, title: 'Casos de uso', one: 'caso de uso', icon: 'node-usecase' },
-      { kind: 'usecaseBusiness', folder: '.business-use-cases', title: 'Casos de uso de negocio', one: 'caso de uso de negocio', icon: 'node-usecase-business' },
-      { kind: 'actor', folder: '.actors', title: 'Actores', one: 'actor', icon: 'node-actor' },
-      { kind: 'actorBusiness', folder: '.business-actors', title: 'Actores de negocio', one: 'actor de negocio', icon: 'node-actor-business' },
-];
+export { GENERAL_KINDS, NODES_GROUP, useCaseOfLine, type GeneralKind, type UseCase };
 const GENERAL_FOLDERS = new Set(GENERAL_KINDS.map(item => item.folder));
 
-/**
- * "Nodos" del proyecto: agrupa las cuatro carpetas de generales (casos de uso, de negocio, actores, de negocio). No se
- * ve por defecto: se muestra desde el menú ⋯ de Proyectos. Dentro, cada uno es solo un nodo (una instancia): no es
- * fuente de verdad ni tiene diagramas vinculados. No existe en el disco: es `.tad/.nodes`, solo para el árbol.
- */
-export const NODES_GROUP = '.nodes';
-
-/** El grupo "Nodos" de un proyecto (por su carpeta `.tad`). */
+/** El grupo "Nodos" de un proyecto (por su carpeta `.tad`). No se ve por defecto: se muestra desde el menú ⋯ de Proyectos. */
 export const nodesGroup = (tad: vscode.Uri) => vscode.Uri.joinPath(tad, NODES_GROUP);
 
 /** Si es el grupo "Nodos" de un proyecto. */
@@ -47,7 +28,7 @@ export const SOURCE_NODE_KEYWORDS: ReadonlySet<string> = new Set(GENERAL_KINDS.m
  * fuente de verdad y se le vinculan diagramas. Los de "Nodos" (generales) no: son instancias.
  */
 export async function isSourceNode(uri: vscode.Uri): Promise<boolean> {
-      if (uri.fragment || !isNodeFile(uri) || isGeneralUseCase(uri) || !uri.path.includes(`/${PROJECT_FOLDER}/`)) return false;
+      if (uri.fragment || !isNodeFile(uri) || isGeneralUseCase(uri) || inLegacyNodes(uri) || !uri.path.includes(`/${PROJECT_FOLDER}/`)) return false;
       const code = await readCode(uri).then(read => read.code, () => '');
       return SOURCE_NODE_KEYWORDS.has(diagramElements(code)[0]?.keyword ?? '');
 }
@@ -61,7 +42,7 @@ export async function sourceNodes(near: vscode.Uri): Promise<SourceNode[]> {
       if (!project) return [];
       const files = await vscode.workspace.findFiles(new vscode.RelativePattern(project.tad, `**/*${NODE_SUFFIX}`), null, 5000);
       const found = await Promise.all(files.map(async uri => {
-            if (isGeneralUseCase(uri)) return undefined;
+            if (inLegacyNodes(uri)) return undefined;
             const useCase = (await readCode(uri)).code.split(/\r?\n/).filter(line => line.trim()).slice(0, 1).map(useCaseOfLine)[0];
             return useCase ? { ...useCase, uri } : undefined;
       }));
@@ -81,21 +62,18 @@ export function useCaseIdFor(label: string): string {
       return /^[A-Za-z]/.test(id) ? id : `caso${id}`;
 }
 
-/** `kind` falta en los casos de uso (los de siempre). */
-export interface UseCase { id: string; label: string; kind?: GeneralKind }
-
 /** Si es un caso de uso (de negocio o no), no un actor. */
 export const isUseCaseKind = (kind?: GeneralKind) => !kind || kind === 'usecase' || kind === 'usecaseBusiness';
 
-/** La carpeta (de disco) de los generales de esa clase en un proyecto (por defecto, los casos de uso). */
+/** La carpeta (del árbol) de los generales de esa clase en un proyecto (por defecto, los casos de uso). */
 export function useCasesFolder(project: TadProject, kind: GeneralKind = 'usecase'): vscode.Uri {
-      return vscode.Uri.joinPath(project.tad, GENERAL_KINDS.find(item => item.kind === kind)!.folder);
+      return vscode.Uri.joinPath(project.tad, NODES_GROUP, GENERAL_KINDS.find(item => item.kind === kind)!.folder);
 }
 
 /** Si es una carpeta de generales de un proyecto ("Casos de uso", "Actores"…). */
 export function isUseCasesFolder(uri: vscode.Uri): boolean {
       const parts = uri.path.split('/');
-      return GENERAL_FOLDERS.has(parts.at(-1) ?? '') && parts.at(-2) === PROJECT_FOLDER;
+      return !uri.fragment && GENERAL_FOLDERS.has(parts.at(-1) ?? '') && parts.at(-2) === NODES_GROUP && parts.at(-3) === PROJECT_FOLDER;
 }
 
 /** De qué clase son los generales de esa carpeta. */
@@ -103,9 +81,9 @@ export function generalFolderKind(uri: vscode.Uri): (typeof GENERAL_KINDS)[numbe
       return isUseCasesFolder(uri) ? GENERAL_KINDS.find(item => item.folder === uri.path.split('/').at(-1)) : undefined;
 }
 
-/** Si es un caso de uso general (`.tad/.use-cases/<id>.uml.tad`). */
+/** Si es un nodo de "Nodos" (`.tad/.nodos/use-cases/<id>.uml.tad`, que solo existe en el árbol). */
 export function isGeneralUseCase(uri: vscode.Uri): boolean {
-      return isNodeFile(uri) && isUseCasesFolder(uri.with({ path: path.posix.dirname(uri.path) }));
+      return !!nodeOfUri(uri);
 }
 
 /** El id de un caso general por su archivo (`acceso.uml.tad` → acceso). */
@@ -113,41 +91,16 @@ export function generalUseCaseId(uri: vscode.Uri): string | undefined {
       return isGeneralUseCase(uri) ? path.posix.basename(uri.path).slice(0, -NODE_SUFFIX.length) : undefined;
 }
 
-/** Un caso de uso o un actor de una línea (`usecase acceso as 'Gestionar acceso'`, `actorBusiness cliente`…), si lo es. */
-export function useCaseOfLine(text: string): UseCase | undefined {
-      const match = /^\s*(usecaseBusiness|usecase|use-case|caso|actorBusiness|actor)\s+([A-Za-z_$][\w$]*)(?:\s+as\s+(['"])(.*?)\3)?/i.exec(text);
-      if (!match) return undefined;
-      const word = match[1].toLowerCase();
-      const kind: GeneralKind | undefined = word === 'usecasebusiness' ? 'usecaseBusiness' : word === 'actorbusiness' ? 'actorBusiness' : word === 'actor' ? 'actor' : undefined;
-      return { id: match[2], label: match[4] || match[2], ...(kind ? { kind } : {}) };
-}
-
-/** El archivo del caso general `id` del proyecto de `near`, si existe. */
+/** El nodo del caso general `id` del proyecto de `near`, si está en algún diagrama o tiene su fuente de verdad. */
 export async function generalUseCase(id: string, near: vscode.Uri): Promise<vscode.Uri | undefined> {
       const project = await projectOf(near);
-      if (!project) return undefined;
-      for (const { kind } of GENERAL_KINDS) {
-            const uri = vscode.Uri.joinPath(useCasesFolder(project, kind), `${id}${NODE_SUFFIX}`);
-            if (await vscode.workspace.fs.stat(uri).then(() => true, () => false)) return uri;
-      }
-      return undefined;
+      const entry = project && (await nodesOf(project.tad)).get(id);
+      return entry && nodeUri(project.tad, entry.kind, id);
 }
 
-/** El código de un caso general. */
+/** El archivo de un caso de uso o actor fuente de verdad. */
 export function useCaseNodeText(useCase: UseCase): string {
-      return `${JSON.stringify({ type: 'use-case', code: `${useCase.kind ?? 'usecase'} ${useCase.id} as '${useCase.label.replace(/'/g, "\\'")}'\n` }, null, 2)}\n`;
-}
-
-/** Sube un caso de uso a general (si no lo era): crea su nodo en el proyecto de `near`. */
-export async function promoteUseCase(useCase: UseCase, near: vscode.Uri): Promise<vscode.Uri | undefined> {
-      const project = await projectOf(near);
-      if (!project) return undefined;
-      const folder = useCasesFolder(project, useCase.kind ?? 'usecase');
-      const uri = vscode.Uri.joinPath(folder, `${useCase.id}${NODE_SUFFIX}`);
-      if (await vscode.workspace.fs.stat(uri).then(() => true, () => false)) return uri;
-      await vscode.workspace.fs.createDirectory(folder);
-      await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(useCaseNodeText(useCase)));
-      return uri;
+      return `${JSON.stringify({ type: 'use-case', code: nodeCode(useCase.kind ?? 'usecase', useCase.id, useCase.label) }, null, 2)}\n`;
 }
 
 /** Los casos de uso de un elemento del árbol (`#element:i`, un caso suelto o un sistema con los suyos; `#part:i:j`). */
@@ -167,6 +120,7 @@ export async function useCasesOfItem(uri: vscode.Uri): Promise<UseCase[]> {
       // Un nodo: uno general o una fuente de verdad (el caso o actor de una carpeta del usuario).
       const isNode = isGeneralUseCase(file) || await isSourceNode(file);
       if (!isNode && !(isUseCaseDiagram && uri.fragment)) return [];
+      if (isGeneralUseCase(file)) return [useCaseOfLine((await readCode(file)).code)].filter((item): item is UseCase => !!item);
       const open = vscode.workspace.textDocuments.find(document => document.uri.toString() === file.toString());
       const text = open?.getText() ?? new TextDecoder().decode(await vscode.workspace.fs.readFile(file));
       let code: unknown;
@@ -207,22 +161,13 @@ export function removeUseCaseFromCode(code: string, id: string): string {
       return kept.join('\n').replace(/\n{3,}/g, '\n\n').split('\n').join(eol);
 }
 
-/** Los generales del proyecto de `near` (con `kind`, solo los de esa clase). */
-export async function generalUseCases(near: vscode.Uri, kind?: GeneralKind): Promise<(UseCase & { uri: vscode.Uri })[]> {
+/** Los generales del proyecto de `near` (con `kind`, solo los de esa clase), con dónde está cada uno. */
+export async function generalUseCases(near: vscode.Uri, kind?: GeneralKind): Promise<(UseCase & Pick<NodeEntry, 'source' | 'diagrams'> & { uri: vscode.Uri })[]> {
       const project = await projectOf(near);
       if (!project) return [];
-      const result: (UseCase & { uri: vscode.Uri })[] = [];
-      for (const item of kind ? [kind] : GENERAL_KINDS.map(entry => entry.kind)) {
-            const folder = useCasesFolder(project, item);
-            const entries = await vscode.workspace.fs.readDirectory(folder).then(value => value, () => [] as [string, vscode.FileType][]);
-            for (const [name] of entries) {
-                  const uri = vscode.Uri.joinPath(folder, name);
-                  if (!isNodeFile(uri)) continue;
-                  const found = (await useCasesOfItem(uri).catch(() => []))[0];
-                  if (found) result.push({ ...found, uri });
-            }
-      }
-      return result;
+      return [...await nodesOf(project.tad)].filter(([, entry]) => !kind || entry.kind === kind).map(([id, entry]) => ({
+            id, label: entry.label, ...(entry.kind === 'usecase' ? {} : { kind: entry.kind }), source: entry.source, diagrams: entry.diagrams, uri: nodeUri(project.tad, entry.kind, id),
+      }));
 }
 
 /**

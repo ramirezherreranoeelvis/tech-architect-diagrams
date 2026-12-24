@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 import { log } from './diagram-editor';
 import { diagramsDeleted } from './diagram-instances';
-import { linkedDiagram, linksIn, ownedFolder, ownsLink, readContents } from './use-case-contents';
-import { isGeneralUseCase, isSourceNode, isUseCasesFolder } from './use-cases';
+import { caseFolderOf } from './case-folder';
+import { casesLinking, ownedFolder } from './use-case-contents';
+import { isGeneralUseCase, isNodesGroup, isSourceNode, isUseCasesFolder } from './use-cases';
 import { useCaseFileDeleted, useCasesOf } from './use-case-links';
 import { askRemoveFromDiagrams, classOfFile } from './class-file-sync';
 import * as path from 'node:path';
-import { selectedInProjects } from './projects-view';
+import { nodesOnlyShow, selectedInProjects } from './projects-view';
 import { resolveEntry, sourceEntries } from './sql-source';
 import { PROJECT_FOLDER, childDiagramsFolder, insideTad, mirrorOf, projectOf, readCode } from './tad-project';
 
@@ -22,7 +23,10 @@ export const DELETE_DIAGRAM_COMMAND = 'techArchitect.projects.deleteDiagram';
 export function registerDeleteDiagram(): vscode.Disposable {
       return vscode.commands.registerCommand(DELETE_DIAGRAM_COMMAND, async (uri?: vscode.Uri, uris?: vscode.Uri[]) => {
             const picked = uris?.length ? uris : uri ? [uri] : selectedInProjects();
-            const usable = picked.filter(item => !item.fragment && !isProtected(item));
+            // "Nodos" es solo una vista: nada se borra desde ahí.
+            const shown = (item: vscode.Uri) => isGeneralUseCase(item) || isUseCasesFolder(item) || isNodesGroup(item);
+            if (picked.length && picked.every(shown)) { nodesOnlyShow(); return; }
+            const usable = picked.filter(item => !item.fragment && !shown(item) && !isProtected(item));
             if (!usable.length && picked.some(item => !item.fragment)) { void vscode.window.showInformationMessage('Las carpetas del espacio de trabajo y la carpeta .tad no se eliminan desde Proyectos.'); return; }
             const isDiagram = (item: vscode.Uri) => /\.(tad|tadiagram)$/i.test(item.path);
             const others = usable.filter(item => !isDiagram(item));
@@ -33,8 +37,9 @@ export function registerDeleteDiagram(): vscode.Disposable {
 
 async function deleteDiagram(diagram: vscode.Uri): Promise<void> {
       const name = path.posix.basename(diagram.path);
-      // Un caso de uso general o un diagrama de casos de uso: sus casos, para preguntar luego por los que los usan.
-      const cases = isGeneralUseCase(diagram) || /\.use-case\.tad$/i.test(diagram.path) ? useCasesOf((await readCode(diagram)).code) : undefined;
+      const source = await isSourceNode(diagram);
+      // Un diagrama de casos de uso o un caso: sus casos, para preguntar luego por los Gantt que los usan.
+      const cases = source || /\.use-case\.tad$/i.test(diagram.path) ? useCasesOf((await readCode(diagram)).code) : undefined;
       const sql = await linkedSql(diagram);
       if (sql) {
             // El primer botón es el de Enter: conservar el SQL. Cancelar (Esc) no borra nada.
@@ -48,21 +53,23 @@ async function deleteDiagram(diagram: vscode.Uri): Promise<void> {
             await trash(diagram);
             if (answer === remove) await trash(sql);
       } else {
-            const source = await isSourceNode(diagram);
-            const owned = isGeneralUseCase(diagram) || source ? ownedFolder(diagram) : undefined;
-            const inside = owned ? await vscode.workspace.findFiles(new vscode.RelativePattern(owned, '**/*.{tad,tadiagram}')) : [];
-            // Los suyos que están en otra carpeta (la de antes, o una oculta de "Nodos"): solo esos archivos.
-            const apart: vscode.Uri[] = [];
-            for (const link of source ? linksIn(await readContents(diagram)) : []) {
-                  const file = await ownsLink(diagram, link) ? await linkedDiagram(diagram, link) : undefined;
-                  if (file && !file.path.toLowerCase().startsWith(`${owned!.path.toLowerCase()}/`) && await vscode.workspace.fs.stat(file).then(() => true, () => false)) apart.push(file);
-            }
-            const ownedCount = inside.length + apart.length;
-            const answer = await vscode.window.showWarningMessage(`¿Eliminar ${name}?`, { modal: true, detail: ownedCount ? `Se moverá a la papelera, con ${ownedCount === 1 ? 'el diagrama que vive' : `los ${ownedCount} diagramas que viven`} en este caso de uso.` : 'Se moverá a la papelera.' }, 'Eliminar');
+            // Un caso de uso o actor: su carpeta entera, con los diagramas que viven en él (los vinculados están en su sitio).
+            const folder = source ? caseFolderOf(diagram) : undefined, owned = source ? ownedFolder(diagram) : undefined;
+            const count = owned ? (await vscode.workspace.findFiles(new vscode.RelativePattern(owned, '**/*.{tad,tadiagram}'))).length : 0;
+            const linking = source ? [] : await casesLinking(diagram).catch(() => []);
+            const answer = await vscode.window.showWarningMessage(`¿Eliminar ${name}?`, { modal: true, detail: [
+                  count ? `Se moverá a la papelera, con ${count === 1 ? 'el diagrama que vive' : `los ${count} diagramas que viven`} en este caso de uso.` : 'Se moverá a la papelera.',
+                  linking.length ? `Está vinculado en: ${linking.join(', ')}.` : '',
+            ].filter(Boolean).join('\n\n') }, 'Eliminar');
             if (answer !== 'Eliminar') return;
+            if (folder) {
+                  await trash(folder, true);
+                  await pruneEmptyMirror(vscode.Uri.joinPath(folder, '..'));
+                  if (cases) await useCaseFileDeleted(diagram, cases);
+                  return;
+            }
             await trash(diagram);
             if (owned && await vscode.workspace.fs.stat(owned).then(() => true, () => false)) await trash(owned, true);
-            for (const file of apart) await trashDiagram(file);
       }
       await pruneEmptyMirror(vscode.Uri.joinPath(diagram, '..'));
       if (cases) await useCaseFileDeleted(diagram, cases);
@@ -84,7 +91,7 @@ export async function trashDiagram(diagram: vscode.Uri): Promise<void> {
 /** Carpetas del espacio de trabajo y la carpeta `.tad` de un proyecto: no se borran desde Proyectos. */
 function isProtected(uri: vscode.Uri): boolean {
       const same = (other: vscode.Uri) => other.toString().toLowerCase() === uri.toString().toLowerCase();
-      return (vscode.workspace.workspaceFolders ?? []).some(folder => same(folder.uri)) || path.posix.basename(uri.path) === PROJECT_FOLDER || isUseCasesFolder(uri);
+      return (vscode.workspace.workspaceFolders ?? []).some(folder => same(folder.uri)) || path.posix.basename(uri.path) === PROJECT_FOLDER;
 }
 
 /** Carpetas y archivos (no diagramas): una confirmación para todos; con diagramas en `.tad`, se ofrece borrarlos también. */

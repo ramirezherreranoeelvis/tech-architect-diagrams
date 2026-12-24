@@ -3,11 +3,12 @@ import { log, openDiagramAt } from './diagram-editor';
 import { revealInProjects } from './projects-view';
 import { NODE_SUFFIX, insideTad, mirrorOf, projectOf, realOf } from './tad-project';
 import { diagramsWith, useCaseIdsInDiagrams } from './use-case-links';
-import { GENERAL_KINDS, generalUseCase, generalUseCases, promoteUseCase, sourceNodeOf, sourceNodes, useCaseIdFor, useCaseNodeText, type UseCase } from './use-cases';
+import { nodesChanged } from './project-nodes';
+import { GENERAL_KINDS, generalUseCase, generalUseCases, sourceNodeOf, sourceNodes, useCaseIdFor, useCaseNodeText, type UseCase } from './use-cases';
 
 /**
  * La fuente de verdad de un caso de uso o actor: el nodo `<id>.uml.tad` que está en una carpeta del usuario (con sus
- * diagramas dentro). El de "Nodos" es solo su instancia: el clic con la rueda y "Ver fuente de verdad" llevan siempre a
+ * diagramas dentro). "Nodos" solo lo muestra: el clic con la rueda y "Ver fuente de verdad" llevan siempre a
  * la fuente de verdad y, si aún no tiene, ofrecen crearla.
  */
 
@@ -17,14 +18,14 @@ export const caseNodeKinds = () => GENERAL_KINDS.map(item => ({ kind: item.kind,
 const exists = (uri: vscode.Uri) => vscode.workspace.fs.stat(uri).then(() => true, () => false);
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** Escribe la fuente de verdad de `useCase` en `folder` (dentro de `.tad`); su instancia queda en "Nodos". */
+/** Escribe la fuente de verdad de `useCase` en `folder` (dentro de `.tad`). */
 export async function writeSourceNode(useCase: UseCase, folder: vscode.Uri): Promise<vscode.Uri> {
       let uri = vscode.Uri.joinPath(folder, `${useCase.id}${NODE_SUFFIX}`);
       // Otro nodo (una clase…) con ese nombre de archivo: el id no cambia, solo el archivo.
       for (let count = 2; await exists(uri); count++) uri = vscode.Uri.joinPath(folder, `${useCase.id}${count}${NODE_SUFFIX}`);
       await vscode.workspace.fs.createDirectory(folder);
       await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(useCaseNodeText(useCase)));
-      await promoteUseCase(useCase, uri);
+      nodesChanged(uri);
       log.info(`Casos de uso: ${useCase.label} (${useCase.id}) tiene su fuente de verdad en ${vscode.workspace.asRelativePath(uri)}`);
       return uri;
 }
@@ -69,6 +70,13 @@ async function show(node: vscode.Uri): Promise<void> {
       await openDiagramAt(node);
 }
 
+/** Clic en un nodo de "Nodos": su fuente de verdad o, si no tiene, el primer diagrama donde está. */
+export async function openNode(useCase: UseCase, near: vscode.Uri): Promise<void> {
+      const node = (await generalUseCases(near)).find(item => item.id === useCase.id);
+      if (node?.source) await openDiagramAt(node.source);
+      else if (node?.diagrams.length) await openDiagramAt(node.diagrams[0], useCase.id);
+}
+
 /** Abre la fuente de verdad de un caso de uso o actor (nunca su instancia de "Nodos"); si no tiene, ofrece crearla. */
 export async function openUseCaseSource(useCase: UseCase, near: vscode.Uri): Promise<void> {
       const source = await sourceNodeOf(useCase, near);
@@ -82,11 +90,11 @@ export async function openUseCaseSource(useCase: UseCase, near: vscode.Uri): Pro
       const folder = beside && owner ? mirrorOf(owner, vscode.Uri.joinPath(realOf(beside.uri), '..')) : project.tad;
       const create = 'Crear la fuente de verdad', open = 'Abrir el diagrama que lo tiene';
       const answer = await vscode.window.showInformationMessage(
-            `"${useCase.label}" aún no tiene fuente de verdad: en "Nodos" solo está su instancia. Se puede crear en ${vscode.workspace.asRelativePath(realOf(folder))}.`,
+            `"${useCase.label}" aún no tiene fuente de verdad: solo está en sus diagramas. Se puede crear en ${vscode.workspace.asRelativePath(realOf(folder))}.`,
             ...(diagrams.length ? [create, open] : [create]));
       if (answer === create) {
             const uri = await writeSourceNode(useCase, folder);
-            await vscode.commands.executeCommand('techArchitect.projects.refresh');
+            await vscode.commands.executeCommand('techArchitect.projects.refresh', true);
             await show(uri);
       } else if (answer === open) await openDiagramAt(diagrams[0].uri, useCase.id);
 }

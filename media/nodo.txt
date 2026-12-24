@@ -1,0 +1,1 @@
+Un nodo de "Nodos" (Proyectos) no es un archivo. Al arrastrarlo viaja este en su lugar: la extensión lo reconoce y pone el nodo en el diagrama.

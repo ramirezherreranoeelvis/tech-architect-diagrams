@@ -156,7 +156,9 @@ export function registerMethodLinkSync(): vscode.Disposable {
                   const signature = code.split(/\r?\n/).filter(line => /\s@method\b/.test(line)).join('\n');
                   if (linkedLines.get(key) === signature) return;
                   linkedLines.set(key, signature);
-                  if (signature) void syncDiagramWithCode(document).catch(error => log.warn(`Métodos vinculados: ${error}`));
+                  // Si estaba guardado (lo cambió la extensión, no el usuario), se queda guardado: sin guardar, VS Code le abriría una pestaña.
+                  const clean = !document.isDirty;
+                  if (signature) void syncDiagramWithCode(document).then(() => clean && document.isDirty ? document.save() : undefined).catch(error => log.warn(`Métodos vinculados: ${error}`));
             }, 600));
       });
       return vscode.Disposable.from(changed, vscode.workspace.onDidOpenTextDocument(remember), vscode.workspace.onDidSaveTextDocument(async document => {

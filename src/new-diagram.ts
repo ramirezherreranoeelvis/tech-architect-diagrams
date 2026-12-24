@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { editContents, linkPath, useCaseHostOf, withLink } from './use-case-contents';
+import { caseFolderOf } from './case-folder';
+import { editContents, enterCaseFolder, linkPath, ownedFolder, useCaseHostOf, withLink } from './use-case-contents';
 import { caseNodeKinds, createCaseNode } from './use-case-source';
 import * as path from 'node:path';
 import { PROJECT_TYPES } from './templates';
@@ -35,7 +36,7 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
                   const clicked = uri?.with({ fragment: '' });
                   const parent = clicked && !uri?.fragment && insideTad(clicked) && /\.(tad|tadiagram)$/i.test(clicked.path) && !isNodeFile(clicked) ? clicked : undefined;
                   await open(await createProjectDiagram(folder, diagram.type, parent));
-                  if (parent) await vscode.commands.executeCommand('techArchitect.projects.refresh');
+                  if (parent) await vscode.commands.executeCommand('techArchitect.projects.refresh', true);
             })),
             vscode.commands.registerCommand('techArchitect.newDiagram', async (uri?: vscode.Uri) => {
                   const picked = await vscode.window.showQuickPick(
@@ -57,7 +58,7 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
                   if (!folder) { if (!inUseCases(uri)) void vscode.window.showWarningMessage('Abre una carpeta para crear el nodo.'); return; }
                   // Clase, componente…, o un caso de uso o actor (de negocio o no), que queda como fuente de verdad.
                   const node = await createUmlNode(folder, caseNodeKinds(), createCaseNode);
-                  await vscode.commands.executeCommand('techArchitect.projects.refresh');
+                  await vscode.commands.executeCommand('techArchitect.projects.refresh', true);
                   await open(node);
             }),
             // Menú contextual de un archivo de código: "Convertir en nodo" (un nodo de clase vinculado a cada tipo del archivo).
@@ -80,11 +81,17 @@ export function registerNewDiagramCommands(): vscode.Disposable[] {
  * fuente de verdad), vive en su carpeta interna y queda donde se creó. Vacío, como los demás del proyecto.
  */
 async function createInCase(type: string, owner: { node: vscode.Uri; folders: string[] }): Promise<void> {
-      const uri = await createProjectDiagram(realOf(vscode.Uri.joinPath(owner.node, '..')), type, owner.node);
+      // Con su primer diagrama, el caso pasa a tener su carpeta (solo cuando ya se sabe el nombre: cancelar no cambia nada).
+      let node = owner.node;
+      const uri = await createProjectDiagram(realOf(vscode.Uri.joinPath(node, '..')), type, undefined, {
+            name: path.posix.basename(node.path).replace(/\.uml\.tad$/i, ''),
+            current: caseFolderOf(node) && ownedFolder(node),
+            enter: async () => { node = await enterCaseFolder(node); return caseFolderOf(node) && ownedFolder(node); },
+      });
       if (!uri) return;
-      const link = await linkPath(owner.node, uri);
-      if (link) await editContents(owner.node, contents => withLink(contents, owner.folders, link));
-      await vscode.commands.executeCommand('techArchitect.projects.refresh');
+      const link = await linkPath(node, uri);
+      if (link && owner.folders.length) await editContents(node, contents => withLink(contents, owner.folders, link));
+      await vscode.commands.executeCommand('techArchitect.projects.refresh', true);
       await vscode.commands.executeCommand('vscode.openWith', uri, DiagramEditorProvider.viewType);
 }
 
@@ -145,17 +152,17 @@ async function exists(uri: vscode.Uri): Promise<boolean> {
  * primera carpeta abierta. Lo que está dentro de `.tad` cuenta por su carpeta real: "Nuevo diagrama" sobre un
  * diagrama del proyecto crea el independiente junto a los archivos reales, y el de proyecto vuelve a `.tad`.
  */
-/** Si es "Casos de uso" o algo suyo (ahí no se crea nada). */
+/** Si es "Nodos" o algo suyo (ahí no se crea nada). */
 function inUseCases(uri?: vscode.Uri): boolean {
-      return !!uri && /\/\.tad\/\.use-cases(?:\/|$)/.test(uri.path);
+      return !!uri && /\/\.tad\/\.nodos(?:\/|$)/.test(uri.path);
 }
 
 async function targetFolder(clicked?: vscode.Uri): Promise<vscode.Uri | undefined> {
       if (!clicked) return vscode.workspace.workspaceFolders?.[0]?.uri;
       const target = clicked.with({ fragment: '' });
-      // "Casos de uso" no es una carpeta: ahí los diagramas no viven, solo se vinculan (se arrastran).
+      // "Nodos" no es una carpeta: ahí no vive nada.
       if (inUseCases(target)) {
-            void vscode.window.showInformationMessage('En "Casos de uso" solo se crean diagramas sobre un caso de uso o una de sus carpetas (Nuevo diagrama).');
+            void vscode.window.showInformationMessage('En "Nodos" no se crea nada: crea el diagrama en una carpeta del proyecto o en la fuente de verdad del caso de uso.');
             return undefined;
       }
       let folder: vscode.Uri;

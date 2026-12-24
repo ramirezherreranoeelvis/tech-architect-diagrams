@@ -13,6 +13,7 @@ import { registerMethodLinkSync } from './method-links';
 import { registerClassFileIndex } from './member-sync';
 import { registerTypeSync } from './type-links';
 import { registerClassFileSync } from './class-file-sync';
+import { registerCaseFolders } from './case-folder';
 import { registerLinkFollow } from './link-follow';
 import { registerUseCaseLinks } from './use-case-links';
 import { registerSequenceFromMethod } from './sequence-from-method';
@@ -20,6 +21,8 @@ import { openDiagramAt } from './diagram-editor';
 
 export function activate(context: vscode.ExtensionContext): void {
       context.subscriptions.push(
+            // El primero: al mover algo, los demás ya preguntan por lo que hay ahora.
+            registerCaseFolders(),
             DiagramEditorProvider.register(context),
             ...registerNewDiagramCommands(),
             registerClassDiagrams(),

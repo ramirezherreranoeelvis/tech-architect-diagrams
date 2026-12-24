@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { GENERAL_KINDS, generalUseCase, isUseCaseKind, sourceNodeOf, useCaseOfLine } from './use-cases';
+import { generalUseCase, isUseCaseKind, sourceNodeOf, useCaseOfLine } from './use-cases';
 import { openUseCaseSource } from './use-case-source';
 import { addGanttUseCaseSections, droppedUseCases, findUseCaseDiagram } from './gantt-drop';
 import { addToActivityCode, askActivityDrop, droppedClass } from './activity-drop';
@@ -25,7 +25,7 @@ import { extensionsOf, languageOfFile, linkTypes, type CodeType } from './code-t
 import { findCodeTypes } from './code-files';
 import { syncDiagramWithCode } from './method-links';
 import { sequenceFromClass } from './sequence-from-method';
-import { consumeProjectsDrag, draggedFromProjects, recentProjectsDrag, revealInProjects, trackViewsPanel } from './projects-view';
+import { consumeProjectsDrag, draggedFromProjects, isDragCarrier, recentProjectsDrag, revealInProjects, trackViewsPanel } from './projects-view';
 import { definesTables, readLinkedSource, readText, sourceEntries, sourcePath, writeLinkedFile, type LinkedSource } from './sql-source';
 
 /** Registro "TechArchitect" (Salida / Output): diagnóstico de arrastres y vínculos. */
@@ -628,7 +628,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             if (result.skipped.length) void vscode.window.showInformationMessage(`Ya tenía su sección: ${result.skipped.join(', ')}.`);
       }
 
-      /** Clic con la rueda en una sección vinculada a un caso de uso: su fuente de verdad (nunca su instancia de "Nodos") o, si es de un diagrama, ese diagrama en él. */
+      /** Clic con la rueda en una sección vinculada a un caso de uso: su fuente de verdad o, si es de un diagrama, ese diagrama en él. */
       private async openUseCase(session: Session, data: unknown): Promise<void> {
             const info = data as { diagram?: unknown; id?: unknown } | undefined;
             if (typeof info?.id !== 'string') return;
@@ -643,7 +643,7 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             }
             const diagram = typeof info.diagram === 'string' ? await findUseCaseDiagram(info.diagram, session.document.uri) : undefined;
             if (diagram) { await openDiagramAt(diagram, info.id); return; }
-            void vscode.window.showInformationMessage(`No se encontró el caso de uso ${info.id}${typeof info.diagram === 'string' ? ` en ${info.diagram}.use-case.tad` : ' en "Casos de uso" del proyecto'}.`);
+            void vscode.window.showInformationMessage(`No se encontró el caso de uso ${info.id}${typeof info.diagram === 'string' ? ` en ${info.diagram}.use-case.tad` : ' en el proyecto'}.`);
       }
 
       /** Actividades: cada clase soltada entra como carril, como actividad de uno de sus métodos, o las dos (se pregunta). */
@@ -1115,14 +1115,14 @@ export class DiagramEditorProvider implements vscode.CustomTextEditorProvider {
             const nodeId = (data as { nodeId?: unknown } | undefined)?.nodeId;
             const { method, member } = (data ?? {}) as { method?: unknown; member?: unknown };
             if (!json || typeof json['code'] !== 'string' || typeof nodeId !== 'string') return;
-            // Un caso de uso (también dentro de un sistema): su fuente de verdad, no su instancia de "Nodos"; si aún es del diagrama, se avisa.
+            // Un caso de uso (también dentro de un sistema): su fuente de verdad; si aún es del diagrama, se avisa.
             const useCase = json['code'].split(/\r?\n/).map(useCaseOfLine).find(item => item?.id === nodeId.split('.').pop());
             // Un actor sin nodo general sigue abriendo su clase, como antes.
             const node = useCase && ((await sourceNodeOf(useCase, session.document.uri))?.uri ?? await generalUseCase(useCase.id, session.document.uri));
             if (useCase && (node || isUseCaseKind(useCase.kind))) {
                   log.info(`Rueda en ${useCase.id}: ${node ? vscode.workspace.asRelativePath(node) : 'aún es del diagrama'}`);
                   if (node) await openUseCaseSource(useCase, session.document.uri);
-                  else void vscode.window.showInformationMessage(`"${useCase.label}" es solo de este diagrama. Guarda el diagrama (o arrástralo a "${GENERAL_KINDS.find(item => item.kind === (useCase.kind ?? 'usecase'))?.title}" en Proyectos) para que sea general y se abra con la rueda.`);
+                  else void vscode.window.showInformationMessage(`"${useCase.label}" es solo de este diagrama. Guarda el diagrama para que sea general y se abra con la rueda.`);
                   return;
             }
             const found = locateElement(json['code'], nodeId);
@@ -1672,7 +1672,7 @@ function diagramType(document: vscode.TextDocument): string | undefined {
 
 /** Lo soltado más todo lo arrastrado a la vez desde Proyectos, sin repetir y en el orden del arrastre. */
 function withDragged(uris: readonly vscode.Uri[]): vscode.Uri[] {
-      return uniqueUris([...recentProjectsDrag(), ...uris]);
+      return uniqueUris([...recentProjectsDrag(), ...uris.filter(uri => !isDragCarrier(uri))]);
 }
 
 function uniqueUris(uris: readonly vscode.Uri[]): vscode.Uri[] {

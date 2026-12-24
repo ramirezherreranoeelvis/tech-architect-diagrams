@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { CLASS_LANGUAGES } from './class-languages';
 import { languageOfFile, readCodeTypes } from './code-types';
-import { diagramElements, isNodeFile } from './tad-project';
+import { diagramElements, isNodeFile, readCode } from './tad-project';
 
 /**
  * Soltar una clase (o un control, actor, componente… que por detrás son clases) en un diagrama de actividades:
@@ -68,15 +68,13 @@ export function addToActivityCode(code: string, choice: ActivityDropChoice): { c
 /** El nombre de la clase de un archivo soltado y sus métodos (de su `.java`, o del cuerpo de un elemento `.tad`). */
 export async function droppedClass(uri: vscode.Uri): Promise<{ name: string; methods: string[] } | undefined> {
       const file = path.posix.basename(uri.path);
-      const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri).then(value => value, () => new Uint8Array()));
       if (isNodeFile(uri)) {
-            let code = '';
-            try { code = String(JSON.parse(text)?.code ?? ''); } catch { return undefined; }
-            const element = diagramElements(code)[0];
+            const element = diagramElements((await readCode(uri)).code)[0];
             if (!element) return undefined;
             const name = element.label && IDENTIFIER.test(element.label.replace(/\s+/g, '')) ? element.label.replace(/\s+/g, '') : element.id;
             return { name, methods: element.parts.filter(part => part.kind === 'method').map(part => part.text) };
       }
+      const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri).then(value => value, () => new Uint8Array()));
       const extension = path.posix.extname(file).slice(1).toLowerCase();
       if (!CLASS_LANGUAGES.some(language => path.posix.extname(language.file('X')).slice(1) === extension)) return undefined;
       const base = file.replace(/\.[^.]+$/, '');

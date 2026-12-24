@@ -5,6 +5,7 @@ import { languageOfFile, linkTypes, type CodeType } from './code-types';
 import { findCodeTypes, readCodeFile } from './code-files';
 import { readsMembers } from './source-config';
 import { diagramElements, isNodeFile, readCode } from './tad-project';
+import { isGeneralUseCase } from './use-cases';
 import { classFilesEntries } from './class-paths';
 import { resolveEntry } from './sql-source';
 
@@ -60,7 +61,8 @@ export async function addToUmlCode(code: string, type: UmlDropType, items: reado
       const inherited: CodeType[] = [];
       for (const item of items) {
             const file = path.posix.basename(item.path);
-            const stat = await vscode.workspace.fs.stat(item).then(value => value, () => undefined);
+            // (Un nodo de "Nodos" no es un archivo.)
+            const stat = isGeneralUseCase(item) ? { type: vscode.FileType.File } : await vscode.workspace.fs.stat(item).then(value => value, () => undefined);
             if (!stat || !file) continue;
             if (stat.type & vscode.FileType.Directory) { folders.push(file); continue; }
             const node = isNodeFile(item) ? await readCode(item) : undefined;
